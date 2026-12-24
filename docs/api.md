@@ -4,15 +4,15 @@
 
 ## Overview
 
-The API package is the integration point. Handlers are thin - they decode the request, delegate to the appropriate internal package, and serialize the response. All business logic lives in the internal packages.
+The API package is the integration point. Handlers are thin. They decode the request, delegate to the appropriate internal package, and serialize the response. All business logic lives in the internal packages.
 
-The API also owns two non-trivial behaviors that do not fit cleanly in a single internal package - read repair (which requires access to both the ring and the store) and data migration (which requires access to gossip, the ring, and the store simultaneously).
+The API also owns two non-trivial behaviors that do not fit cleanly in a single internal package. One is read repair, which requires access to both the ring and the store. The other is data migration, which requires access to gossip, the ring, and the store simultaneously.
 
 ## Internal Headers and Endpoints
 
-`X-Proxied-From` - set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly without fan-out and without buffering hints. Used by coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes.
+`X-Proxied-From` is set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly, without fan-out and without buffering hints. Coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes all use it.
 
-`POST /paxos/prepare`, `POST /paxos/propose`, `POST /paxos/commit` - the replica-side phases of the per-key paxos round behind `?cas=true` writes and `?consistency=serial` reads. A prepare response carries the replica's committed state for the key plus any accepted-but-uncommitted mutation; propose records an accept; commit applies the decided mutation to the store before clearing the round.
+`POST /paxos/prepare`, `POST /paxos/propose` and `POST /paxos/commit` are the replica-side phases of the per-key paxos round behind `?cas=true` writes and `?consistency=serial` reads. A prepare response carries the replica's committed state for the key, plus any accepted-but-uncommitted mutation. Propose records an accept. Commit applies the decided mutation to the store before clearing the round.
 
 ## Endpoints
 
@@ -25,7 +25,7 @@ Content-Type: application/json
 
 {"value": "alice"}
 ```
-Returns 204 with an `X-Session-Clock` response header carrying the write's resulting vector clock as a JSON object. Fans out to the replica set. An optional `clocks` field carries an existing vector clock forward. If omitted, the receiving node's clock is used as the base.
+Returns 204 with an `X-Session-Clock` response header. The header carries the write's resulting vector clock as a JSON object. The write fans out to the replica set. An optional `clocks` field carries an existing vector clock forward. If the field is omitted, the receiving node's clock is used as the base.
 
 **Read a value**
 ```
@@ -60,11 +60,11 @@ Content-Type: application/json
 
 {"clocks": {"node1": 2}}
 ```
-Returns 204 with an `X-Session-Clock` header carrying the tombstone's clock. Writes a tombstone sibling at an incremented clock. The tombstone participates in conflict resolution identically to a value write.
+Returns 204 with an `X-Session-Clock` header that carries the tombstone's clock. The delete writes a tombstone sibling at an incremented clock. The tombstone participates in conflict resolution identically to a value write.
 
 **Per-request consistency**
 
-All three key endpoints accept an optional `?consistency=` query parameter that overrides the process-configured quorum (`WRITE_QUORUM` for PUT/DELETE, `READ_QUORUM` for GET) for that request:
+All three key endpoints accept an optional `?consistency=` query parameter. It overrides the process-configured quorum for that request (`WRITE_QUORUM` for PUT/DELETE, `READ_QUORUM` for GET):
 
 | Level | Quorum | Meaning |
 | ----- | ------ | ------- |
@@ -82,15 +82,15 @@ PUT /keys/cart?consistency=local_quorum
 GET /keys/lock-owner?consistency=serial
 ```
 
-An unrecognized level returns 400 without any side effect (`serial` on a write is rejected the same way - writes wanting serial semantics use `?cas=true`). Absent, the process default applies. Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set, so `all` means "all current replicas", not a hard durability floor - see [Replication](replication.md). A `serial` read instead requires a true majority of the key's replica set and fails with a retryable 503 without one; it observes every decided CAS round through majority intersection and finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
+An unrecognized level returns 400 without any side effect. `serial` on a write is rejected the same way. Writes that want serial semantics use `?cas=true`. If the parameter is absent, the process default applies. Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set. So `all` means "all current replicas", not a hard durability floor (see [Replication](replication.md)). A `serial` read instead requires a true majority of the key's replica set, and without one it fails with a retryable 503. It observes every decided CAS round through majority intersection, and it finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
 
 **Local consistency levels**
 
-`local_one` and `local_quorum` count acknowledgements only from replicas in the coordinator's own data center, so a request never blocks on a slow or unreachable remote DC. `local_quorum` sizes against that DC's own replica target, not the cluster-wide RF: with `REPLICATION_FACTOR_BY_DC=us-east:3,eu-west:3` the cluster RF is 6 and `quorum` needs 4 acks spanning both DCs, while `local_quorum` needs only 2 from `us-east`. A whole-DC outage or a severed WAN link therefore fails `quorum` but not `local_quorum`.
+`local_one` and `local_quorum` count acknowledgements only from replicas in the coordinator's own data center, so a request never blocks on a slow or unreachable remote DC. `local_quorum` sizes against that DC's own replica target, not the cluster-wide RF. For example, with `REPLICATION_FACTOR_BY_DC=us-east:3,eu-west:3` the cluster RF is 6, and `quorum` needs 4 acks spanning both DCs. `local_quorum` needs only 2 from `us-east`. A whole-DC outage or a severed WAN link therefore fails `quorum` but not `local_quorum`.
 
-Narrowing applies to the *counting*, never the fan-out: remote replicas still receive every write and read, their responses simply do not satisfy the quorum. A `local_quorum` write is fully replicated to every DC; the coordinator just stops waiting once its own DC has answered, and the remote requests complete in the background.
+Narrowing applies to the *counting*, never the fan-out. Remote replicas still receive every write and read, but their responses simply do not satisfy the quorum. A `local_quorum` write is fully replicated to every DC. The coordinator just stops waiting once its own DC has answered, and the remote requests complete in the background.
 
-Both levels require the node to be labeled (`SELF_DC`) and its DC to appear in `REPLICATION_FACTOR_BY_DC`. Without that there is no per-DC target to size against, and in a single-DC cluster `local_quorum` would merely restate `quorum` - so requesting one returns **400**, not a silent reinterpretation. If the configuration is valid but the key happens to have no replica in the local DC, the request returns **503**: that is transient, since membership may restore one. See [multi-DC](multi-dc.md).
+Both levels require the node to be labeled (`SELF_DC`) and its DC to appear in `REPLICATION_FACTOR_BY_DC`. Without that, there is no per-DC target to size against. In a single-DC cluster `local_quorum` would merely restate `quorum`. So requesting either level returns **400**, not a silent reinterpretation. If the configuration is valid but the key happens to have no replica in the local DC, the request returns **503**. That case is transient, since membership may restore one. See [multi-DC](multi-dc.md).
 
 **Conditional writes (CAS)**
 ```
@@ -99,20 +99,22 @@ Content-Type: application/json
 
 {"value": "bob", "clocks": {"node1": 2}}
 ```
-`?cas=true` on PUT or DELETE makes the `clocks` field a precondition: the write is applied only if it causally dominates every committed sibling of the key, and otherwise rejected with 412 instead of creating a sibling. An empty or absent `clocks` field means "expect no current value", so a CAS PUT doubles as insert-if-absent. Every CAS runs one single-decree paxos round among the key's replica set (prepare, propose, commit), so concurrent CAS writes to a key serialize cluster-wide no matter which coordinators they hit: for each generation of a value exactly one racing writer gets 204. Losers get 412 when the coordinator can prove the precondition failed with no side effects, or a retryable 503 when it cannot (quorum unavailable, round contended, or an in-flight round was finished first). Any `cas` value other than `true` or `false` returns 400 without side effects. See [Client Consistency](client-consistency.md) for the protocol and its guarantees.
+`?cas=true` on PUT or DELETE makes the `clocks` field a precondition. The write is applied only if it causally dominates every committed sibling of the key. Otherwise it is rejected with 412 instead of creating a sibling. An empty or absent `clocks` field means "expect no current value", so a CAS PUT doubles as insert-if-absent.
+
+Every CAS runs one single-decree paxos round among the key's replica set (prepare, propose, commit). So concurrent CAS writes to a key serialize cluster-wide no matter which coordinators they hit, and for each generation of a value exactly one racing writer gets 204. Losers get 412 when the coordinator can prove the precondition failed with no side effects. When it cannot, they get a retryable 503 (quorum unavailable, round contended, or an in-flight round was finished first). Any `cas` value other than `true` or `false` returns 400 without side effects. See [Client Consistency](client-consistency.md) for the protocol and its guarantees.
 
 **Session reads**
 ```
 GET /keys/:key
 X-Session-Clock: {"node1": 2}
 ```
-An `X-Session-Clock` request header (the JSON clock returned by a previous write or read of the same key) asks the coordinator to guarantee the result dominates that clock: read-your-writes and monotonic reads. If the initial quorum read does not cover the session clock, the coordinator escalates to every replica; if the cluster still cannot produce a covering result the read fails with 503 rather than silently returning stale data. Every coordinator GET response carries the observed merged clock back in `X-Session-Clock` (including the 404 for a tombstone). A malformed header returns 400.
+An `X-Session-Clock` request header holds the JSON clock returned by a previous write or read of the same key. The header asks the coordinator to guarantee that the result dominates that clock, which gives read-your-writes and monotonic reads. If the initial quorum read does not cover the session clock, the coordinator escalates to every replica. If the cluster still cannot produce a covering result, the read fails with 503 rather than silently returning stale data. Every coordinator GET response carries the observed merged clock back in `X-Session-Clock`, including the 404 for a tombstone. A malformed header returns 400.
 
 **Scan keys by prefix**
 ```
 GET /keys?prefix=user:&limit=100&after=user:41
 ```
-Ordered prefix enumeration across the whole cluster: the coordinator fans a local scan to every alive node and merges per-key sibling sets with the same vector clock dominance rules as point reads. `prefix` is required; `limit` defaults to 100 (max 1000); `after` is the exclusive resume cursor from a previous page's `next`.
+Ordered prefix enumeration across the whole cluster. The coordinator fans a local scan to every alive node. It merges per-key sibling sets with the same vector clock dominance rules as point reads. `prefix` is required. `limit` defaults to 100 (max 1000). `after` is the exclusive resume cursor from a previous page's `next`.
 
 ```json
 {
@@ -125,7 +127,7 @@ Ordered prefix enumeration across the whole cluster: the coordinator fans a loca
 }
 ```
 
-An empty `next` means the scan is complete. If any alive node fails to respond the scan returns 503 rather than a partial result. With `X-Proxied-From` set, the endpoint returns the node-local scan (raw sibling sets, tombstones included) - the internal format the coordinator consumes. See [Range Scans](range-scans.md) for the merge and pagination semantics.
+An empty `next` means the scan is complete. If any alive node fails to respond, the scan returns 503 rather than a partial result. With `X-Proxied-From` set, the endpoint returns the node-local scan (raw sibling sets, tombstones included). That is the internal format the coordinator consumes. See [Range Scans](range-scans.md) for the merge and pagination semantics.
 
 ### Nodes
 
@@ -221,13 +223,13 @@ Used internally by the gossip protocol. Merges the provided member list with the
 
 ### Anti-Entropy Sync
 
-These endpoints are used by the anti-entropy manager during background sync. They are HTTP endpoints on the standard port, not a separate service.
+The anti-entropy manager uses these endpoints during background sync. They are HTTP endpoints on the standard port, not a separate service.
 
 **Get sync state for a vnode range**
 ```
 GET /sync?vnode=<endHash>
 ```
-Returns the Merkle tree state for the vnode range ending at `endHash`, served from the incrementally maintained tree for that range (falling back to a store scan when no tree is held yet):
+Returns the Merkle tree state for the vnode range ending at `endHash`. The node serves it from the incrementally maintained tree for that range, and falls back to a store scan when it holds no tree yet:
 ```json
 {
   "root": 3829104721,
@@ -239,7 +241,7 @@ Returns the Merkle tree state for the vnode range ending at `endHash`, served fr
 ```
 GET /sync/bucket-keys?vnode=<endHash>&bucket=<0-15>
 ```
-Returns the key names held in a specific Merkle bucket within a vnode range. Used by the primary during bidirectional sync to discover keys the replica holds that the primary does not.
+Returns the key names held in a specific Merkle bucket within a vnode range. The primary uses it during bidirectional sync to discover keys that the replica holds and the primary does not.
 
 **Fetch full entries for specific keys**
 ```
@@ -261,7 +263,7 @@ Applies a batch of entries to the local store. The replica merges each entry thr
 
 ### Hinted Handoff
 
-Hint delivery has no HTTP endpoint. It is triggered internally two ways: by the gossip `onChange` callback when a node transitions to alive, and by a periodic sweep (`HINT_DELIVERY_INTERVAL_MS`) that delivers to any currently-alive target. In either case the coordinator drains its buffered hints for that node and replays them as replica sub-writes (`PUT`/`DELETE /keys/:key` with `X-Proxied-From` set). Hints that fail to deliver are re-buffered with their original TTL.
+Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the gossip `onChange` callback when a node transitions to alive. The other is a periodic sweep (`HINT_DELIVERY_INTERVAL_MS`) that delivers to any currently-alive target. In either case the coordinator drains its buffered hints for that node and replays them as replica sub-writes (`PUT`/`DELETE /keys/:key` with `X-Proxied-From` set). Hints that fail to deliver are re-buffered with their original TTL.
 
 ## Prometheus Metrics
 
