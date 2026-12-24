@@ -1,32 +1,32 @@
 # Anti-Entropy (`internal/antientropy`)
 
-> Background repair layer that detects and corrects divergent replicas using Merkle trees.
+> Background repair layer that uses Merkle trees to detect and correct divergent replicas.
 
 ## Overview
 
-Anti-entropy is the durable safety net beneath hinted handoff and read repair. Hinted handoff closes the gap for replicas that missed writes while briefly down. Read repair fixes stale replicas inline on reads. Anti-entropy covers everything else - replicas that diverged while hints were lost, nodes that restarted and lost in-memory hints, or any divergence that slipped through the other two layers.
+Anti-entropy is the durable safety net beneath hinted handoff and read repair. Hinted handoff closes the gap for replicas that missed writes while briefly down. Read repair fixes stale replicas inline on reads. Anti-entropy covers everything else: replicas that diverged while hints were lost, nodes that restarted and lost in-memory hints, and any divergence that slipped through the other two layers.
 
-Every node keeps an in-memory Merkle tree for each vnode range it replicates. The primary for a range *drives* sync: every sync tick (`SYNC_INTERVAL_MS`, default 30 seconds), the next vnode range in a deterministic round-robin order over the node's **primary** ranges is compared against each of its replicas. Divergent buckets are reconciled bidirectionally. Replicas *serve* sync state from the same maintained trees, so a comparison reads precomputed hashes rather than rescanning the store. When ring membership changes the set of ranges this node replicates, the manager detects it at the next tick and rebuilds its trees from a store scan.
+Every node keeps an in-memory Merkle tree for each vnode range it replicates. The primary for a range *drives* sync. On every sync tick (`SYNC_INTERVAL_MS`, default 30 seconds), the node takes the next vnode range from its **primary** ranges, in a deterministic round-robin order, and compares it against each of that range's replicas. Divergent buckets are reconciled bidirectionally. Replicas *serve* sync state from the same maintained trees, so a comparison reads precomputed hashes rather than rescanning the store. When ring membership changes the set of ranges this node replicates, the manager detects it at the next tick and rebuilds its trees from a store scan.
 
 ## How It Works
 
 ### Merkle Trees
 
-Each Merkle tree covers one vnode range and is partitioned into 16 hash buckets. Keys within the vnode range are assigned to buckets by `keyHash % 16`. Each bucket's hash is a murmur3 digest of its sorted (key, entry-hash) pairs, where an entry hash folds together each sibling's value hash and a canonical hash of its vector clock. The tree's root hash is a murmur3 digest of the 16 bucket hashes in order.
+Each Merkle tree covers one vnode range and is partitioned into 16 hash buckets. Keys within the vnode range are assigned to buckets by `keyHash % 16`. Each bucket's hash is a murmur3 digest of its sorted (key, entry-hash) pairs. An entry hash folds together each sibling's value hash and a canonical hash of its vector clock. The tree's root hash is a murmur3 digest of the 16 bucket hashes in order.
 
-Comparing two Merkle trees requires sending 16 bucket hashes (64 bytes) plus the root hash. If the root hashes match, the replicas are in sync and no further work is done. If the root hashes differ, the per-bucket comparison identifies exactly which buckets diverged, bounding the sync work to only the affected keys.
+Comparing two Merkle trees requires sending 16 bucket hashes (64 bytes) plus the root hash. If the root hashes match, the replicas are in sync and no further work is done. If the root hashes differ, the per-bucket comparison identifies exactly which buckets diverged, so the sync work is bounded to only the affected keys.
 
-**Why 16 buckets:** 16 is a power of 2 that divides the 2^32 hash space evenly. It is small enough that comparing bucket hashes across the network is cheap (a single small JSON payload per replica), and large enough to give granular divergence detection. With 16 buckets, a single divergent key triggers a sync of 1/16 of the vnode range rather than the entire range.
+Why 16 buckets? 16 is a power of 2 that divides the 2^32 hash space evenly. It is small enough that comparing bucket hashes across the network is cheap (a single small JSON payload per replica). It is also large enough to give granular divergence detection. With 16 buckets, a single divergent key triggers a sync of 1/16 of the vnode range rather than the entire range.
 
 ### Precomputed Value Hashes
 
-Each store entry carries a `Hash uint32` - a murmur3 hash of the value computed at write time. The entry hash fed to the trees XORs each sibling's value hash with a canonical hash of its vector clock, so two replicas holding the same value at different clocks still hash differently. Without the clock component, that divergence would be invisible to sync forever (a fault-harness finding). When the anti-entropy manager registers an `onUpdate` callback with the store, it is notified of every accepted write with the key and its new entry hash. The Merkle tree is updated incrementally - no full scan needed after each write.
+Each store entry carries a `Hash uint32`, which is a murmur3 hash of the value computed at write time. The entry hash fed to the trees XORs each sibling's value hash with a canonical hash of its vector clock. Because of this, two replicas holding the same value at different clocks still hash differently. Without the clock component, that divergence would be invisible to sync forever (a fault-harness finding). When the anti-entropy manager registers an `onUpdate` callback with the store, the store notifies it of every accepted write with the key and its new entry hash. The Merkle tree is updated incrementally, so no full scan is needed after each write.
 
 ### Sync Cycle
 
-Every sync tick, the manager first re-derives its replicated ranges from the ring and rebuilds its trees if membership changed them (a cheap comparison otherwise), then advances a round-robin cursor over its sorted **primary** vnode ends and runs `syncWithReplica` against each replica in that range's replica set. Cycling guarantees every primary range is synced exactly once per `N` ticks, where `N` is the number of primary vnodes; random selection had an unbounded worst case.
+On every sync tick, the manager first re-derives its replicated ranges from the ring. If membership changed them, it rebuilds its trees; otherwise this is a cheap comparison. It then advances a round-robin cursor over its sorted **primary** vnode ends and runs `syncWithReplica` against each replica in that range's replica set. Cycling guarantees that every primary range is synced exactly once per `N` ticks, where `N` is the number of primary vnodes. Random selection had an unbounded worst case.
 
-`syncWithReplica` fetches the replica's Merkle state (`GET /sync?vnode=<endHash>`) - the replica serves its bucket hashes from the tree it maintains for that range (falling back to a store scan only if it has no tree for the vnode yet). It then compares each bucket hash against the primary's local tree. For each divergent bucket, `syncBucket` is called.
+`syncWithReplica` fetches the replica's Merkle state (`GET /sync?vnode=<endHash>`). The replica serves its bucket hashes from the tree it maintains for that range. It falls back to a store scan only if it has no tree for the vnode yet. The primary then compares each bucket hash against its local tree and calls `syncBucket` for each divergent bucket.
 
 ### Bidirectional Sync
 
@@ -37,7 +37,7 @@ For each divergent bucket, the primary:
 3. Pushes entries the replica is missing or behind on via `POST /sync/push`
 4. Fetches the replica's versions of keys the primary is missing or behind on via `POST /sync/keys`, then merges them locally
 
-Vector clock semantics handle all cases throughout - dominated entries are dropped silently, concurrent entries become siblings, idempotent entries are no-ops.
+Vector clock semantics handle all cases throughout. Dominated entries are dropped silently, concurrent entries become siblings, and idempotent entries are no-ops.
 
 ### Tombstone GC
 
@@ -53,86 +53,86 @@ The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-
 
 > **Failure Mode - Tombstone Resurrection**
 >
-> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key from the stale live value the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code: a node whose last clean shutdown is older than `GCTTL` discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for the trivial reason that an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
+> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node whose last clean shutdown is older than `GCTTL` discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
 
 ## Design Decisions
 
 ### Primary-Driven Sync over Gossip-Driven Sync
 
-**Choice:** The vnode primary initiates all sync. Replicas respond passively.
+The choice: the vnode primary initiates all sync, and replicas respond passively.
 
-The alternative is gossip-driven sync where any node can initiate repair with any other. Primary-driven sync is simpler - only one node per vnode range runs the comparison logic, so there are no races between two nodes simultaneously syncing the same range in opposite directions. The primary is also the node with the authoritative Merkle tree in memory, so it is the natural initiator.
+The alternative is gossip-driven sync, where any node can initiate repair with any other. Primary-driven sync is simpler. Only one node per vnode range runs the comparison logic, so there are no races between two nodes simultaneously syncing the same range in opposite directions. The primary is also the node with the authoritative Merkle tree in memory, so it is the natural initiator.
 
-**Tradeoff:** If the primary is down, anti-entropy for that vnode range does not run until the primary recovers or a successor is elected. Read repair and hinted handoff are the fallbacks during that window. In the current design there is no automatic failover of the primary role - it is determined by ring position, which changes only when nodes join or leave.
+The tradeoff: if the primary is down, anti-entropy for that vnode range does not run until the primary recovers or a successor is elected. Read repair and hinted handoff are the fallbacks during that window. In the current design there is no automatic failover of the primary role. Ring position determines the primary, and ring position changes only when nodes join or leave.
 
 ### Maintained Replica Trees over On-the-Fly Computation
 
-**Choice:** Every node maintains an incremental Merkle tree for each vnode range it replicates - not just the ranges it is primary for - and serves sync state (`GET /sync`, `/sync/bucket-keys`) straight from those trees. A store scan is retained only as a fallback for a vnode whose tree is not present yet (a membership-change race).
+The choice: every node maintains an incremental Merkle tree for each vnode range it replicates, not just the ranges it is primary for. It serves sync state (`GET /sync`, `/sync/bucket-keys`) straight from those trees. A store scan is retained only as a fallback for a vnode whose tree is not present yet (a membership-change race).
 
-Replicas originally computed bucket hashes on-the-fly, scanning the store for keys in the requested range on every sync request. That was cheap when the store was in-memory, but once the LSM engine made the dataset disk-resident, `KeyHashes` became a full read of every SSTable - so each sync request cost **O(total data)**, paid repeatedly under steady-state gossip. Maintaining trees turns each request back into an O(buckets) read of precomputed hashes.
+Replicas originally computed bucket hashes on-the-fly, scanning the store for keys in the requested range on every sync request. That was cheap when the store was in-memory. But once the LSM engine made the dataset disk-resident, `KeyHashes` became a full read of every SSTable. So each sync request cost **O(total data)**, paid repeatedly under steady-state gossip. Maintaining trees turns each request back into an O(buckets) read of precomputed hashes.
 
-The trees are kept current by the same `onUpdate` / `onEvict` callbacks the primary already uses, so replica sub-writes (from `/replicate`) update the tree with no extra machinery. The tree's `BucketHash`/`RootHash` are byte-identical to the scan path's `ComputeBucketHash`/`ComputeRootHash`, so nodes still agree on hashes exactly - the change is pure cost reduction, no protocol change.
+The trees are kept current by the same `onUpdate` / `onEvict` callbacks the primary already uses, so replica sub-writes (from `/replicate`) update the tree with no extra machinery. The tree's `BucketHash`/`RootHash` are byte-identical to the scan path's `ComputeBucketHash`/`ComputeRootHash`, so nodes still agree on hashes exactly. The change is pure cost reduction, with no protocol change.
 
-**Tradeoff:** A node now trees every local key rather than only its primary-range keys, ~RF× more tree metadata (one `uint32` per key). This is the same order as the store's own key set and is the inherent cost of not scanning. Trees live in memory and are rebuilt from one store scan on membership change; clean restarts skip even the startup scan by restoring a snapshot (see [Tree Snapshots on Clean Shutdown](#tree-snapshots-on-clean-shutdown) below).
+The tradeoff: a node now trees every local key rather than only its primary-range keys. That is ~RF× more tree metadata (one `uint32` per key). This is the same order as the store's own key set and is the inherent cost of not scanning. Trees live in memory and are rebuilt from one store scan on membership change. Clean restarts skip even the startup scan by restoring a snapshot (see [Tree Snapshots on Clean Shutdown](#tree-snapshots-on-clean-shutdown) below).
 
 ### TTL-Based Tombstone GC over Per-Replica Confirmation Tracking
 
-**Choice:** Purge tombstones after `GCTTL` (24 hours), relying on anti-entropy coverage plus the recovery driver's downtime gate.
+The choice: purge tombstones after `GCTTL` (24 hours), relying on anti-entropy coverage plus the recovery driver's downtime gate.
 
-Per-replica confirmation tracking would have the primary record which replicas have acknowledged a tombstone and purge it only when all live replicas have confirmed receipt. This is strictly safer - no resurrection risk. But it requires the primary to persist ack state, handle replica churn (nodes joining mid-tracking), and define what "all replicas" means dynamically.
+With per-replica confirmation tracking, the primary would record which replicas have acknowledged a tombstone and purge it only when all live replicas have confirmed receipt. This is strictly safer, because it has no resurrection risk. But it requires the primary to persist ack state, handle replica churn (nodes joining mid-tracking), and define what "all replicas" means dynamically.
 
-Bidirectional sync makes the TTL approach viable. Because the primary pushes tombstones to replicas on every sync round (not just pulling from them), a tombstone written on any node propagates outward within a few sync cycles regardless of whether the replica ever initiates contact. 2,880 sync cycles of headroom before GC is more than enough for any live replica to receive the tombstone.
+Bidirectional sync makes the TTL approach viable. On every sync round, the primary pushes tombstones to replicas, not just pulling from them. So a tombstone written on any node propagates outward within a few sync cycles, regardless of whether the replica ever initiates contact. 2,880 sync cycles of headroom before GC is more than enough for any live replica to receive the tombstone.
 
-**Tradeoff:** A node partitioned (or shut down) for longer than `GCTTL` would risk resurrecting GC'd tombstones if it rejoined with stale live values. With persistence enabled, the recovery driver enforces a max-downtime invariant: such a node refuses to load its local data and re-bootstraps from peers instead. The trade is that any writes it accepted that hadn't reached quorum are lost - the same risk Cassandra accepts with `gc_grace_seconds`.
+The tradeoff: a node partitioned (or shut down) for longer than `GCTTL` would risk resurrecting GC'd tombstones if it rejoined with stale live values. With persistence enabled, the recovery driver enforces a max-downtime invariant. Such a node refuses to load its local data and re-bootstraps from peers instead. The trade is that any writes it accepted that hadn't reached quorum are lost. Cassandra accepts the same risk with `gc_grace_seconds`.
 
 ### One Vnode per Tick, Round-Robin
 
-**Choice:** One vnode synced per tick (`SYNC_INTERVAL_MS`, default 30 seconds), cycling deterministically through the sorted primary vnode ends.
+The choice: one vnode is synced per tick (`SYNC_INTERVAL_MS`, default 30 seconds), cycling deterministically through the sorted primary vnode ends.
 
-A shorter interval would detect divergence faster but add more background HTTP traffic between nodes. A longer interval would reduce traffic but widen the window during which replicas are inconsistent. 30 seconds is a reasonable default for a system where hinted handoff and read repair handle the acute cases - anti-entropy is the slow but thorough backstop. Round-robin (rather than the original random sampling, a fault-harness finding) bounds a full keyspace pass at exactly `vnodes x interval` instead of a coupon-collector expected time with an unbounded tail.
+A shorter interval would detect divergence faster but add more background HTTP traffic between nodes. A longer interval would reduce traffic but widen the window during which replicas are inconsistent. 30 seconds is a reasonable default for a system where hinted handoff and read repair handle the acute cases, and anti-entropy is the slow but thorough backstop. The original design sampled ranges at random, and round-robin replaced it (a fault-harness finding). Round-robin bounds a full keyspace pass at exactly `vnodes x interval`, instead of a coupon-collector expected time with an unbounded tail.
 
-**Tradeoff:** A full pass still scales linearly with vnode count: a node primary for 150 vnodes at the default interval takes 75 minutes per pass. Tune `SYNC_INTERVAL_MS` or `REPLICAS` when faster convergence matters; prioritizing ranges with known divergence or syncing several vnodes per tick are the next steps if that isn't enough.
+The tradeoff: a full pass still scales linearly with vnode count. A node that is primary for 150 vnodes takes 75 minutes per pass at the default interval. When faster convergence matters, tune `SYNC_INTERVAL_MS` or `REPLICAS`. If that isn't enough, the next steps are to prioritize ranges with known divergence or to sync several vnodes per tick.
 
 ### A Slower Cadence across the WAN
 
-**Choice:** A replica in another DC is compared every `CROSS_DC_SYNC_EVERY` rounds (default 4); replicas in the local DC keep the full cadence. Both sides must carry a DC label for the pacing to engage, so an unlabeled cluster is unchanged.
+The choice: a replica in another DC is compared every `CROSS_DC_SYNC_EVERY` rounds (default 4), and replicas in the local DC keep the full cadence. Both sides must carry a DC label for the pacing to engage, so an unlabeled cluster is unchanged.
 
-A sync round costs one Merkle root comparison per replica, and the overwhelming majority of them report "identical" - that is the design working. Paying a WAN round trip for each of those is spending the most expensive link in the cluster to learn nothing. Pacing the WAN separately keeps local repair fast, which is where the acute divergence usually is anyway.
+A sync round costs one Merkle root comparison per replica, and the overwhelming majority of them report "identical". That is the design working. Paying a WAN round trip for each of those spends the most expensive link in the cluster to learn nothing. Pacing the WAN separately keeps local repair fast, which is usually where the acute divergence is anyway.
 
-The round-robin bound scales with it: a full cross-DC pass takes `vnodes x interval x CROSS_DC_SYNC_EVERY`. The first round after startup always crosses the WAN rather than waiting out a full multiple - a node that just came up is when remote divergence is most likely.
+The round-robin bound scales with it: a full cross-DC pass takes `vnodes x interval x CROSS_DC_SYNC_EVERY`. The first round after startup always crosses the WAN rather than waiting out a full multiple, because a node that just came up is when remote divergence is most likely.
 
-**Tradeoff:** Remote divergence takes proportionally longer to find. That is the right trade only because anti-entropy is the *slow* path by design - hinted handoff and read repair handle the acute cases, and a hint that is dropped rather than delivered now escalates to a targeted pass (below) instead of waiting for this cycle.
+The tradeoff: remote divergence takes proportionally longer to find. That is the right trade only because anti-entropy is the *slow* path by design. Hinted handoff and read repair handle the acute cases. Also, a hint that is dropped rather than delivered now escalates to a targeted pass (below) instead of waiting for this cycle.
 
 ### Targeted Resync on Hint Loss
 
-**Choice:** `ResyncWithNode` drives an immediate pass with one node across every vnode the two share, bypassing the round-robin cursor and the cross-DC cadence. It is triggered when a coordinator's buffered hints for that node are dropped undelivered.
+The choice: `ResyncWithNode` drives an immediate pass with one node across every vnode the two share, bypassing the round-robin cursor and the cross-DC cadence. It is triggered when a coordinator's buffered hints for that node are dropped undelivered.
 
-The background cycle repairs the same divergence eventually, but "eventually" is a full pass - 75 minutes at 150 vnodes and the default interval, multiplied again for a remote DC. That is the right cost for background drift and the wrong one for a known, bounded loss: when hints are dropped, the coordinator knows exactly which peer is now missing writes.
+The background cycle repairs the same divergence eventually, but "eventually" is a full pass. That is 75 minutes at 150 vnodes and the default interval, multiplied again for a remote DC. That is the right cost for background drift and the wrong one for a known, bounded loss. When hints are dropped, the coordinator knows exactly which peer is now missing writes.
 
-Unlike the background round, the pass walks the node's **entire replica set** rather than the primary subset it normally initiates for. A coordinator is primary for only a fraction of the keys it accepts, so a pass scoped to its primary ranges would leave most of the dropped writes unrepaired. Pushing from a non-primary is safe for the same reason the background sync is - reconciliation is by vector clock, so a redundant push is idempotent.
+Unlike the background round, the pass walks the node's **entire replica set** rather than the primary subset it normally initiates for. A coordinator is primary for only a fraction of the keys it accepts. So a pass scoped to its primary ranges would leave most of the dropped writes unrepaired. Pushing from a non-primary is safe for the same reason the background sync is: reconciliation is by vector clock, so a redundant push is idempotent.
 
-**Tradeoff:** A full shared-vnode sweep is far more expensive than one round, so it is deliberately not on any periodic path: it fires only on a hint drop, and only once the target is alive (escalating into a still-dark DC would burn the sweep on connection timeouts).
+The tradeoff: a full shared-vnode sweep is far more expensive than one round, so it is deliberately not on any periodic path. It fires only on a hint drop, and only once the target is alive. Escalating into a still-dark DC would burn the sweep on connection timeouts.
 
 ### Replicated Ranges Rebuilt on Membership Change
 
-**Choice:** Each sync tick re-derives the ranges this node replicates from the ring and, only when they changed, rebuilds the Merkle trees with one `KeyHashes` scan. The primary subset that drives sync initiation can only change when the replicated set does (a node is primary of a vnode exactly when it owns that vnode, which also puts the vnode in its replica set), so the round-robin order and its cursor are left intact whenever the range set is unchanged.
+The choice: each sync tick re-derives the ranges this node replicates from the ring. Only when they changed does it rebuild the Merkle trees, with one `KeyHashes` scan. The primary subset that drives sync initiation can only change when the replicated set does. A node is primary of a vnode exactly when it owns that vnode, and that also puts the vnode in its replica set. So whenever the range set is unchanged, the round-robin order and its cursor are left intact.
 
-Ranges were previously computed once at startup, so a node that started alone considered itself primary for the whole keyspace forever (another fault-harness finding). Comparing the range set is cheap enough to do every tick; the expensive scan only runs on actual membership events, which are rare.
+Ranges were previously computed once at startup, so a node that started alone considered itself primary for the whole keyspace forever (another fault-harness finding). Comparing the range set is cheap enough to do every tick. The expensive scan only runs on actual membership events, which are rare.
 
-**Tradeoff:** A rebuild discards incremental tree state and rescans the store, which is O(total data). A future refinement could diff the old and new range sets and move only the affected keys.
+The tradeoff: a rebuild discards incremental tree state and rescans the store, which is O(total data). A future refinement could diff the old and new range sets and move only the affected keys.
 
 ### Tree Snapshots on Clean Shutdown
 
-**Choice:** With `DATA_DIR` set, graceful shutdown writes the trees to `merkle.json` (atomically, the same temp-fsync-rename commit the table manifest uses), stamped with the store's applied WAL sequence and the range set they cover. Startup restores the snapshot instead of scanning every table - but only when its sequence matches the store's recovered `LastSeq` exactly. Any mismatch, corruption, or absence falls back to the full rebuild.
+The choice: with `DATA_DIR` set, graceful shutdown writes the trees to `merkle.json`. The write is atomic and uses the same temp-fsync-rename commit that the table manifest uses. The snapshot is stamped with the store's applied WAL sequence and the range set the trees cover. Startup restores the snapshot instead of scanning every table, but only when its sequence matches the store's recovered `LastSeq` exactly. Any mismatch, corruption, or absence falls back to the full rebuild.
 
-The sequence check is the safety argument: WAL-tail replay deliberately suppresses the `onUpdate` callbacks that keep trees current, so a snapshot taken before a crash would silently miss whatever the tail replayed. Matching sequences mean the store state is byte-identical to what the trees were built against. The snapshot also carries the topology (ranges and sync order) it was built under; once gossip re-converges to the same membership, the per-tick range comparison passes and nothing rescans, while a genuinely changed topology triggers the usual rebuild.
+The sequence check is the safety argument. WAL-tail replay deliberately suppresses the `onUpdate` callbacks that keep trees current. So a snapshot taken before a crash would silently miss whatever the tail replayed. Matching sequences mean the store state is byte-identical to what the trees were built against. The snapshot also carries the topology (ranges and sync order) it was built under. Once gossip re-converges to the same membership, the per-tick range comparison passes and nothing rescans. A genuinely changed topology triggers the usual rebuild.
 
-**Tradeoff:** Only clean restarts get the O(load) fast path - crash recovery rebuilds exactly as before (correct, just not faster). Startup restore cost is proportional to key count (~110 ns per key to replay pairs into trees), not to table bytes.
+The tradeoff: only clean restarts get the O(load) fast path. Crash recovery rebuilds exactly as before (correct, just not faster). Startup restore cost is proportional to key count (~110 ns per key to replay pairs into trees), not to table bytes.
 
 ## See Also
 
-- [Ring](ring.md) - provides vnode ranges and replica sets
-- [KV Store](https://github.com/colingraydon/Continuum/blob/main/internal/store/store.go) - source of truth for all entries; fires `onUpdate` and `onEvict` callbacks
-- [Read Repair](read-repair.md) - inline complement that catches divergence on the read path
-- [Hinted Handoff](hinted-handoff.md) - the faster-reacting durability layer anti-entropy backs up
-- [API](api.md) - sync endpoints (`/sync`, `/sync/keys`, `/sync/bucket-keys`, `/sync/push`)
+- [Ring](ring.md): provides vnode ranges and replica sets
+- [KV Store](https://github.com/colingraydon/Continuum/blob/main/internal/store/store.go): source of truth for all entries; fires `onUpdate` and `onEvict` callbacks
+- [Read Repair](read-repair.md): inline complement that catches divergence on the read path
+- [Hinted Handoff](hinted-handoff.md): the faster-reacting durability layer that anti-entropy backs up
+- [API](api.md): sync endpoints (`/sync`, `/sync/keys`, `/sync/bucket-keys`, `/sync/push`)

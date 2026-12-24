@@ -8,61 +8,61 @@
 | -------- | ------- | ----------- |
 | `SELF_ID` | value of `SELF_ADDRESS` | Node identifier used in vector clocks, gossip, and logs |
 | `SELF_ADDRESS` | `localhost:8080` | HTTP address the node advertises to peers (and binds, unless `HTTP_BIND_PORT` is set) |
-| `HTTP_BIND_PORT` | port of `SELF_ADDRESS` | Port the HTTP listener actually binds. Set when the advertised address differs from the local listener (NAT, port mapping, fault-injection proxies) |
+| `HTTP_BIND_PORT` | port of `SELF_ADDRESS` | Port the HTTP listener actually binds. Set it when the advertised address differs from the local listener (NAT, port mapping, fault-injection proxies) |
 | `GOSSIP_PORT` | `8081` | UDP port the gossip listener binds |
-| `GOSSIP_ADVERTISE_ADDR` | host of `SELF_ADDRESS` + `GOSSIP_PORT` | UDP address peers send gossip to. Set when nodes use heterogeneous gossip ports (local multi-process clusters) or sit behind port mapping |
+| `GOSSIP_ADVERTISE_ADDR` | host of `SELF_ADDRESS` + `GOSSIP_PORT` | UDP address peers send gossip to. Set it when nodes use heterogeneous gossip ports (local multi-process clusters) or sit behind port mapping |
 | `REPLICAS` | `150` | Virtual nodes per physical node |
 | `REPLICATION_FACTOR` | `3` | Number of replicas per key (ignored when `REPLICATION_FACTOR_BY_DC` is set) |
-| `REPLICATION_FACTOR_BY_DC` | (none) | Per-DC replica targets, `dc:count` comma-separated (e.g. `us-east:3,eu-west:3`). Replaces `REPLICATION_FACTOR` with the sum; see [multi-DC](multi-dc.md) |
-| `WRITE_QUORUM` | majority (`RF/2 + 1`) | Replica acks required before returning 204; overridable per request with `?consistency=` (including `local_quorum`) |
-| `READ_QUORUM` | majority (`RF/2 + 1`) | Replica responses required for a consistent read; overridable per request with `?consistency=` (including `local_quorum`) |
+| `REPLICATION_FACTOR_BY_DC` | (none) | Per-DC replica targets, `dc:count` comma-separated (e.g. `us-east:3,eu-west:3`). Replaces `REPLICATION_FACTOR` with the sum. See [multi-DC](multi-dc.md) |
+| `WRITE_QUORUM` | majority (`RF/2 + 1`) | Replica acks required before returning 204. You can override it per request with `?consistency=` (including `local_quorum`) |
+| `READ_QUORUM` | majority (`RF/2 + 1`) | Replica responses required for a consistent read. You can override it per request with `?consistency=` (including `local_quorum`) |
 | `REPLICA_TIMEOUT_MS` | `500` | Timeout in milliseconds for inter-node replication and read calls |
 | `SYNC_INTERVAL_MS` | `30000` | Interval between anti-entropy sync rounds |
-| `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (backstops event-driven delivery) |
-| `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset; only applies between two DC-labeled nodes |
+| `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
+| `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
 | `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join |
-| `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation; `2.0` gives twice the vnodes |
-| `SELF_ZONE` | (none) | Failure-domain label (rack, AZ); replica placement spreads each key across distinct zones |
-| `SELF_DC` | (none) | Data-center label, the failure domain above `SELF_ZONE`; drives per-DC placement when `REPLICATION_FACTOR_BY_DC` is set (see [multi-DC](multi-dc.md)) |
+| `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes |
+| `SELF_ZONE` | (none) | Failure-domain label (rack, AZ). Replica placement spreads each key across distinct zones |
+| `SELF_DC` | (none) | Data-center label, the failure domain above `SELF_ZONE`. Drives per-DC placement when `REPLICATION_FACTOR_BY_DC` is set (see [multi-DC](multi-dc.md)) |
 | `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
-| `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks; `0` disables it (requires `DATA_DIR`) |
+| `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |
 
-**Notes on specific variables:**
+These notes cover specific variables.
 
-`SELF_ID` defaults to the resolved value of `SELF_ADDRESS`, not the string "SELF_ADDRESS". If `SELF_ADDRESS=node1:8080` and `SELF_ID` is unset, the node identifies itself as `node1:8080`. Set `SELF_ID` explicitly when you want a stable, human-readable identity that is independent of the address.
+`SELF_ID` defaults to the resolved value of `SELF_ADDRESS`, not the string "SELF_ADDRESS". If `SELF_ADDRESS=node1:8080` and `SELF_ID` is unset, the node identifies itself as `node1:8080`. If you want a stable, human-readable identity that is independent of the address, set `SELF_ID` explicitly.
 
-`WRITE_QUORUM` and `READ_QUORUM` are validated at startup. If either exceeds `REPLICATION_FACTOR`, the process exits with a fatal error - quorum that can never be reached would cause all writes or reads to return 503 immediately.
+The node validates `WRITE_QUORUM` and `READ_QUORUM` at startup. If either exceeds `REPLICATION_FACTOR`, the process exits with a fatal error, because a quorum that can never be reached would cause all writes or reads to return 503 immediately.
 
-`SEED_NODES` is only used at startup. It does not need to list every node in the cluster - one live seed is sufficient to join. If omitted, the node starts as a standalone single-node cluster.
+`SEED_NODES` is only used at startup. It does not need to list every node in the cluster, because one live seed is sufficient to join. If it is omitted, the node starts as a standalone single-node cluster.
 
-`SELF_WEIGHT` follows the formula `round(REPLICAS * SELF_WEIGHT)` with a minimum of 1 vnode. A weight of `0.5` on a 150-replica configuration gives 75 vnodes and roughly half the key space.
+`SELF_WEIGHT` follows the formula `round(REPLICAS * SELF_WEIGHT)`, with a minimum of 1 vnode. A weight of `0.5` on a 150-replica configuration gives 75 vnodes and roughly half the key space.
 
-`SELF_ZONE` propagates through gossip, so every node computes the same zone-aware placement from its local ring. Leaving it unset everywhere gives plain ring-order placement. Give all nodes in the same rack (or AZ) the same label; the label text itself carries no meaning. Setting zones on a cluster that already holds data moves some replica ownership, like adding a node does - anti-entropy repairs the moved ranges over the following sync rounds.
+`SELF_ZONE` propagates through gossip, so every node computes the same zone-aware placement from its local ring. If it is unset everywhere, placement is plain ring order. Give all nodes in the same rack (or AZ) the same label. The label text itself carries no meaning. Setting zones on a cluster that already holds data moves some replica ownership, as adding a node does. Anti-entropy repairs the moved ranges over the following sync rounds.
 
-`SELF_DC` labels the data center a node lives in - the failure domain above `SELF_ZONE`. It propagates through gossip and appears per node in `/stats`. Zone uniqueness is scoped within a DC, so `rack1` in `us-east` and `rack1` in `eu-west` are distinct failure domains rather than a placement conflict.
+`SELF_DC` labels the data center a node lives in, which is the failure domain above `SELF_ZONE`. It propagates through gossip and appears per node in `/stats`. Zone uniqueness is scoped within a DC. So `rack1` in `us-east` and `rack1` in `eu-west` are distinct failure domains, not a placement conflict.
 
-`REPLICATION_FACTOR_BY_DC` turns the DC into the outermost placement dimension: each listed DC keeps its own replica count for every key, with zone spreading applied independently inside each one. It **replaces** `REPLICATION_FACTOR`, which becomes the sum of the per-DC targets and continues to size quorums - so `us-east:3,eu-west:3` gives an effective RF of 6 and a default quorum of 4. Three rules follow from making the table authoritative:
+`REPLICATION_FACTOR_BY_DC` turns the DC into the outermost placement dimension. Each listed DC keeps its own replica count for every key, and zone spreading applies independently inside each one. It replaces `REPLICATION_FACTOR`. `REPLICATION_FACTOR` becomes the sum of the per-DC targets and continues to size quorums, so `us-east:3,eu-west:3` gives an effective RF of 6 and a default quorum of 4. Because the table is authoritative, three rules follow:
 
-- A DC **absent from the table holds no replicas**, so the table must name every DC that should carry data. Startup fails if `SELF_DC` is empty or missing from the table, since that node would silently store nothing.
-- A DC with fewer nodes than its target yields a **short replica set** rather than borrowing a slot from another DC - topping up across the WAN would relocate exactly the durability the table asks for.
-- A node outage is absorbed **within its own DC**: sloppy-quorum substitutes are drawn from the failed owner's DC, and a whole-DC outage leaves the remote DC's set intact with the local owners reported for hinting.
+- A DC that is absent from the table holds no replicas, so the table must name every DC that should carry data. Startup fails if `SELF_DC` is empty or missing from the table, since that node would silently store nothing.
+- A DC with fewer nodes than its target yields a short replica set. It does not borrow a slot from another DC, because topping up across the WAN would relocate exactly the durability the table asks for.
+- A node outage is absorbed within its own DC. Sloppy-quorum substitutes are drawn from the failed owner's DC. A whole-DC outage leaves the remote DC's set intact, with the local owners reported for hinting.
 
-The table is static config and must be **identical on every node**, which keeps placement a deterministic pure function of the ring and membership. Setting it on a cluster that already holds data moves replica ownership, like enabling zones does - anti-entropy repairs the moved ranges over the following sync rounds.
+The table is static config and must be identical on every node. That keeps placement a deterministic pure function of the ring and membership. Setting it on a cluster that already holds data moves replica ownership, as enabling zones does. Anti-entropy repairs the moved ranges over the following sync rounds.
 
-Setting the table also unlocks the `local_one` and `local_quorum` per-request consistency levels, which count acknowledgements only within the coordinator's own DC and so keep serving through a remote-DC outage. Both require this variable plus a matching `SELF_DC`; without them they return 400. See [multi-DC](multi-dc.md) and the [API reference](api.md).
+Setting the table also unlocks the `local_one` and `local_quorum` per-request consistency levels. They count acknowledgements only within the coordinator's own DC, so they keep serving through a remote-DC outage. Both require this variable plus a matching `SELF_DC`. Without them, they return 400. See [multi-DC](multi-dc.md) and the [API reference](api.md).
 
-`DATA_DIR` enables crash-durable persistence: every `PUT`/`DELETE`/`EVICT`/`GC` is appended to a write-ahead log and fsynced before the in-memory store is updated. When the memtable exceeds `MEMTABLE_MAX_BYTES` it is flushed to an immutable SSTable and the covered WAL segments are deleted; a final flush runs on graceful shutdown. On restart the node opens its SSTables and replays the WAL tail before joining gossip. A node whose last clean shutdown is older than `GCTTL` (24 h) discards its local data and re-bootstraps from peers, so the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
+`DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node whose last clean shutdown is older than `GCTTL` (24 h) discards its local data and re-bootstraps from peers. That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
 
 ## Running Locally
 
-**Single node**
+To run a single node:
 ```bash
 make run
 ```
 
-**Three-node cluster (Docker + Prometheus + Grafana)**
+To run a three-node cluster (Docker + Prometheus + Grafana):
 ```bash
 make docker-run
 ```
@@ -106,11 +106,11 @@ In Grafana, add `http://prometheus:9090` as a Prometheus data source.
 ./scripts/traffic.sh http://localhost:8080 1000
 ```
 
-Sends 1,000 random PUT requests to the specified node.
+This sends 1,000 random PUT requests to the specified node.
 
 ## Prometheus Metrics
 
-Exposed at `GET /metrics` on each node's HTTP port.
+Each node exposes its metrics at `GET /metrics` on its HTTP port.
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |
@@ -128,7 +128,7 @@ Exposed at `GET /metrics` on each node's HTTP port.
 | `continuum_block_cache_bytes` | Gauge | Decompressed block bytes held by the block cache, including per-entry overhead |
 | `continuum_block_cache_entries` | Gauge | Blocks currently held by the block cache |
 
-**Useful Grafana queries**
+These Grafana queries are useful:
 
 ```
 rate(continuum_http_requests_total[1m])
@@ -143,75 +143,75 @@ continuum_ring_key_lookups_total
 
 ## Shutdown
 
-Continuum shuts down gracefully on `SIGINT` or `SIGTERM`:
+Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
-1. Pushes all locally-held keys to alive successor nodes
-2. Marks self as dead in the member list and broadcasts to all alive peers (not just the usual fanout of 3)
-3. Flushes pending hints to any currently-alive nodes
-4. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout
-5. **Finalizes persistence** (if `DATA_DIR` is set): flushes the memtable to a final SSTable, truncates WAL segments the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`
-6. Stops the gossip transport
+1. Pushes all locally-held keys to alive successor nodes.
+2. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3.
+3. Flushes pending hints to any currently-alive nodes.
+4. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout.
+5. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
+6. Stops the gossip transport.
 
-The push in step 1 and the flush in step 3 are best-effort - if a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
+The push in step 1 and the flush in step 3 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
 
-Step 5 is what makes the downtime gate work: the gate compares `last_clean_shutdown` against `GCTTL` on the next start. A node that crashes still recovers by opening its SSTables and replaying the WAL tail, as long as its last clean shutdown is within `GCTTL`. If the last clean shutdown is older than `GCTTL` (or `meta.json` is missing entirely), the node discards its local data and re-bootstraps rather than risk resurrecting tombstones that peers have already purged.
+Step 5 is what makes the downtime gate work, because the gate compares `last_clean_shutdown` against `GCTTL` on the next start. A node that crashes still recovers by opening its SSTables and replaying the WAL tail, as long as its last clean shutdown is within `GCTTL`. If the last clean shutdown is older than `GCTTL` (or `meta.json` is missing entirely), the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged.
 
 ## CI Pipeline
 
 These jobs run on every push and pull request to `main` (see [docs/testing.md](testing.md) for what each layer covers):
 
-- **test** - `go vet` + `go test` with coverage upload to Codecov
-- **e2e-integration** - process-based end-to-end tests with a 120-second timeout
-- **fault-injection** - the fault-injection suite with a 900-second timeout
-- **simulation** - the seeded in-process cluster simulation, run **twice** (`-count=2`) with `SIM_SEEDS=5`. It gets its own runner rather than sharing one with the fault suite: both are timing-sensitive, and run together they starve each other into spurious failures
+- **test**: `go vet` + `go test`, with coverage upload to Codecov.
+- **e2e-integration**: process-based end-to-end tests with a 120-second timeout.
+- **fault-injection**: the fault-injection suite with a 900-second timeout.
+- **simulation**: the seeded in-process cluster simulation, run twice (`-count=2`) with `SIM_SEEDS=5`. It gets its own runner instead of sharing one with the fault suite. Both are timing-sensitive, and when they run together they starve each other into spurious failures.
 
 > **Why the simulation runs more than once**
 >
-> A single run is weak evidence for timing-sensitive scenarios. Something that fails one run in five still looks green 80% of the time — which is how a ~20% flake in the cross-DC hint-overflow scenario survived three pull requests of a check that gates merges. `-count=2` roughly doubles the chance of catching one per PR; `SIM_SEEDS` widens the seeded schedules explored per scenario.
+> A single run is weak evidence for timing-sensitive scenarios. Something that fails one run in five still looks green 80% of the time. That is how a ~20% flake in the cross-DC hint-overflow scenario survived three pull requests of a check that gates merges. `-count=2` roughly doubles the chance of catching one per PR. `SIM_SEEDS` widens the seeded schedules explored per scenario.
 >
-> This improves the odds rather than guaranteeing anything, and it is not the main defence. The flake in question asserted cluster-wide convergence while deliberately switching off the mechanism that produces it — no amount of repetition fixes a scenario asserting something its own setup cannot deliver. Repetition catches the ones that slip through anyway.
-- **lint** - golangci-lint
-- **bench-regression** (pull requests only) - measures the CPU-bound benchmark subset at the PR's base commit and at its head **on the same runner, in alternating rounds** (`scripts/bench-ab.sh`), compares with `benchstat`, and fails on statistically significant time regressions above 20% (`scripts/benchguard.sh`, threshold via `BENCH_REGRESSION_THRESHOLD`). Interleaving matters: measured one side after the other, any drift during the job lands entirely on whichever ran second and reads as a one-sided regression. Only the `sec/op` table is gated - the ring's custom `variance` and `vnodes` units are not costs. Insignificant deltas (`~`) never fail the gate. fsync-bound, cluster-setup, and multi-millisecond benchmarks are excluded as too noisy or slow for CI - run `make bench` locally for those.
-- **spec** - model-checks the TLA+ specification (`specs/Replication.tla`) with TLC. Runs no Continuum code: it enumerates every interleaving of the modelled protocol within bounded constants, so it guards the design rather than the implementation. It also replays a recorded execution of a real cluster against the model (`make spec-trace`), so the spec cannot drift from the implementation unnoticed. See [the spec docs](tla-spec.md)
-- **workflow-lint** - actionlint over `.github/workflows`. Workflow files are configuration GitHub parses itself, so a syntax error in one does not fail a run - it makes the workflow unreadable and no job starts, which looks identical to a green PR. This job is the only thing that turns that into a visible failure
+> This improves the odds rather than guaranteeing anything, and it is not the main defence. The flake in question asserted cluster-wide convergence while it deliberately switched off the mechanism that produces it. No amount of repetition fixes a scenario that asserts something its own setup cannot deliver. Repetition catches the ones that slip through anyway.
+- **lint**: golangci-lint.
+- **bench-regression** (pull requests only): measures the CPU-bound benchmark subset at the PR's base commit and at its head, on the same runner, in alternating rounds (`scripts/bench-ab.sh`). It compares the results with `benchstat` and fails on statistically significant time regressions above 20% (`scripts/benchguard.sh`, threshold via `BENCH_REGRESSION_THRESHOLD`). The interleaving matters. If one side were measured after the other, any drift during the job would land entirely on whichever ran second and read as a one-sided regression. Only the `sec/op` table is gated, because the ring's custom `variance` and `vnodes` units are not costs. Insignificant deltas (`~`) never fail the gate. Benchmarks that are fsync-bound, that set up a cluster, or that take multiple milliseconds are excluded as too noisy or slow for CI. Run `make bench` locally for those.
+- **spec**: model-checks the TLA+ specification (`specs/Replication.tla`) with TLC. It runs no Continuum code. It enumerates every interleaving of the modelled protocol within bounded constants, so it guards the design rather than the implementation. It also replays a recorded execution of a real cluster against the model (`make spec-trace`), so the spec cannot drift from the implementation unnoticed. See [the spec docs](tla-spec.md).
+- **workflow-lint**: actionlint over `.github/workflows`. Workflow files are configuration that GitHub parses itself. So a syntax error in one does not fail a run. It makes the workflow unreadable and no job starts, which looks identical to a green PR. This job is the only thing that turns that into a visible failure.
 
-- **patch-coverage** (pull requests only) - fails when less than 80% of the changed statements in the diff are covered (`cmd/patchcov`)
-- **sonar-branch-gate** (pushes to `main` only) - fails the run when SonarQube Cloud's **branch** quality gate is red for the merged commit (`scripts/sonar-branch-gate.sh`)
+- **patch-coverage** (pull requests only): fails when less than 80% of the changed statements in the diff are covered (`cmd/patchcov`).
+- **sonar-branch-gate** (pushes to `main` only): fails the run when SonarQube Cloud's branch quality gate is red for the merged commit (`scripts/sonar-branch-gate.sh`).
 
 > **Why diff coverage is gated in CI rather than by Codecov**
 >
-> Codecov reports patch coverage, and `codecov.yml` marks that status **informational** - which means it always reports success, whatever the number is. Requiring the `codecov/patch` context therefore blocks a merge only when Codecov fails to answer at all: an availability dependency with no signal in it. The `patch-coverage` job computes the same measure inside CI, where the verdict is reproducible with `make patch-coverage` and the logs name the uncovered lines. Codecov keeps its report, its PR comment, and the README badge - all fed by the coverage upload in the `test` job, none of which depend on the status check.
+> Codecov reports patch coverage, and `codecov.yml` marks that status informational. That means it always reports success, whatever the number is. So requiring the `codecov/patch` context blocks a merge only when Codecov fails to answer at all. It is an availability dependency with no signal in it. The `patch-coverage` job computes the same measure inside CI. There, `make patch-coverage` reproduces the verdict, and the logs name the uncovered lines. Codecov keeps its report, its PR comment, and the README badge. The coverage upload in the `test` job feeds all of them, and none of them depend on the status check.
 >
-> **The two numbers will not match exactly, by design.** Codecov measures *lines*; `patchcov` measures *statements*, because a Go coverage profile records statement blocks. A changed line carrying no statement - a comment, an import, a bare brace - is neither covered nor uncovered, so it is excluded from both sides of the ratio rather than counted as a miss. A diff with no coverable statements at all (docs, workflows) reports "nothing to gate" and passes instead of reporting 0%.
+> The two numbers will not match exactly, by design. Codecov measures *lines*. `patchcov` measures *statements*, because a Go coverage profile records statement blocks. A changed line that carries no statement (a comment, an import, a bare brace) is neither covered nor uncovered. So it is excluded from both sides of the ratio instead of counted as a miss. A diff with no coverable statements at all (docs, workflows) reports "nothing to gate" and passes instead of reporting 0%.
 >
-> The 80% floor sits deliberately below the 90% project floor, for the reason `codecov.yml` made patch informational in the first place: the storage engine has filesystem-error branches (`fsync`/`rename`/`close`) that cannot be exercised without an injection seam. The floor catches a diff that is largely untested without failing one that touches those paths.
+> The 80% floor sits deliberately below the 90% project floor. The reason is the same one for which `codecov.yml` made patch informational in the first place: the storage engine has filesystem-error branches (`fsync`/`rename`/`close`) that cannot be exercised without an injection seam. The floor catches a diff that is largely untested, without failing one that touches those paths.
 
 > **Two Sonar analyses, only one of which can gate**
 >
-> The required `SonarCloud Code Analysis` check validates a **pull request's diff**. After a merge, Sonar runs a *second, different* analysis against the **branch**, scoped to the project's new-code window - and it can fail where the PR passed, because the two score different sets of lines. That second analysis cannot gate anything by construction: it only exists once the merge has already happened.
+> The required `SonarCloud Code Analysis` check validates a pull request's diff. After a merge, Sonar runs a *second, different* analysis against the branch, scoped to the project's new-code window. It can fail where the PR passed, because the two score different sets of lines. That second analysis cannot gate anything by construction, because it only exists once the merge has already happened.
 >
-> So `main` can be red on Sonar while every check on the merge commit is green. That is not a misconfiguration, and no change to the required-checks list fixes it. It happened after #90: `main` sat red for three hours with a green merge commit, because nothing was watching. `sonar-branch-gate` is the watcher - it does not prevent the red, it makes it visible as a failed CI run.
+> So `main` can be red on Sonar while every check on the merge commit is green. That is not a misconfiguration, and no change to the required-checks list fixes it. It happened after #90: `main` sat red for three hours with a green merge commit, because nothing was watching. `sonar-branch-gate` is the watcher. It does not prevent the red. It makes the red visible as a failed CI run.
 >
-> The job binds its verdict to a specific commit (each Sonar analysis reports the git revision it ran on) rather than asking "is the branch red right now", which would read the previous commit's verdict in the seconds before the new analysis lands. A commit with no analysis at all - Automatic Analysis skips those with no analyzable source change, such as a docs-only merge - reports loudly and passes rather than failing the build.
+> The job binds its verdict to a specific commit (each Sonar analysis reports the git revision it ran on). It does not ask "is the branch red right now", which would read the previous commit's verdict in the seconds before the new analysis lands. Automatic Analysis skips commits with no analyzable source change, such as a docs-only merge. A commit with no analysis at all reports loudly and passes rather than failing the build.
 
-**docker** runs after all of the above pass and verifies the image builds successfully.
+**docker** runs after all of the above pass and verifies that the image builds successfully.
 
-**coverage-gate** enforces a hard 90% statement-coverage floor excluding `cmd/`, matching the ignore list in `codecov.yml`. Codecov's own project status is advisory; this job is what gates a merge.
+**coverage-gate** enforces a hard 90% statement-coverage floor, excluding `cmd/`, which matches the ignore list in `codecov.yml`. Codecov's own project status is advisory. This job is what gates a merge.
 
 **CodeQL** runs as a separate workflow on push, PR, and a weekly schedule (Mondays at 8am UTC). Results appear in the Security tab under Code scanning.
 
 **Dependabot** opens grouped PRs weekly for Go module and GitHub Actions dependency updates. Patch and minor updates are approved and queued for auto-merge.
 
-Note what "auto-merge" waits on: GitHub holds the merge for the branch's **required** status checks, not for every job on this page. The required set is:
+Note what "auto-merge" waits on. GitHub holds the merge for the branch's required status checks, not for every job on this page. The required set is:
 
 | Required | Source |
 | -------- | ------ |
 | `test`, `lint`, `e2e-integration`, `fault-injection`, `simulation`, `docker`, `workflow-lint`, `patch-coverage` | repository ruleset |
 | `coverage-gate`, `SonarCloud Code Analysis` | branch protection |
 
-Two jobs are deliberately **advisory**:
+Two jobs are deliberately advisory:
 
-- **`bench-regression`** is statistical. Even measured in interleaved rounds it can flag a run, and blocking merges on noise is worse than reading the number.
-- **`spec`** postdates the ruleset and has not been added to it. Model checking is deterministic, so there is no noise argument for leaving it out - it is simply not wired in yet.
+- `bench-regression` is statistical. Even when it is measured in interleaved rounds, it can flag a run, and blocking merges on noise is worse than reading the number.
+- `spec` postdates the ruleset and has not been added to it. Model checking is deterministic, so there is no noise argument for leaving it out. It is simply not wired in yet.
 
 This used to read "only `coverage-gate` and SonarCloud are required", which was true when written: PR #89 landed on `main` with `bench-regression` red because nothing else gated it.
