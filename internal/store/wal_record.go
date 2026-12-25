@@ -177,13 +177,15 @@ func decodeGC(body []byte) ([]string, error) {
 		return nil, fmt.Errorf("gc count: %w", err)
 	}
 	count := uint32(n[0])<<24 | uint32(n[1])<<16 | uint32(n[2])<<8 | uint32(n[3])
-	keys := make([]string, count)
-	for i := range keys {
+	// Append rather than preallocate count: the count is unverified, and a
+	// corrupt one would otherwise allocate up to 4 billion strings at once.
+	var keys []string
+	for i := uint32(0); i < count; i++ {
 		k, err := readLenString16(r)
 		if err != nil {
 			return nil, fmt.Errorf("gc key %d: %w", i, err)
 		}
-		keys[i] = k
+		keys = append(keys, k)
 	}
 	return keys, nil
 }
