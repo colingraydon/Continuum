@@ -142,7 +142,10 @@ guess.
 Compression is per-block and self-describing. S2 (the snappy lineage, which is
 the default trade-off in LevelDB and Cassandra) favors decompression speed
 over ratio. That is the right fit for a read path that decompresses a 4 KiB
-block per point lookup. The decision is made block by block. A block that the
+block per point lookup. The writer uses S2's Snappy-compatible encoder, since
+the S2-only encoders are deprecated upstream. The reader's S2 decoder reads
+both forms, so tables written before the switch need no migration. The
+decision is made block by block. A block that the
 encoder cannot shrink is stored raw and marked by its type byte. So mixed
 tables need no global flag, and future codecs only need a new type value.
 
