@@ -14,6 +14,8 @@ The gossip layer does not directly modify the ring, the store, or the hint buffe
 
 Gossip messages are sent over UDP. Each message is a JSON-encoded member list. The sender splits a list that does not fit in 8 KiB across several datagrams. That is safe because the receiver merges members one at a time, so any split merges the same as the whole list. The sender's own entry goes in the first datagram, and only that one carries `WantReply`, so a bootstrap still draws a single reply. The limit sits well below the 65,507-byte IPv4 maximum, because a datagram larger than the path MTU travels as IP fragments, and losing one fragment loses the whole datagram. macOS also refuses datagrams over 9,216 bytes by default. The receive buffer stays at 65,536 bytes, so larger datagrams from older nodes still decode.
 
+With `GOSSIP_KEY` set, each datagram is prefixed with a 32-byte HMAC-SHA256 tag, and the 8 KiB budget includes the tag. A datagram whose tag fails is dropped before decoding. See [Security](security.md#gossip-authentication).
+
 UDP is fire-and-forget, so a gossip message that is lost in transit is not retried. The protocol tolerates this because membership updates propagate redundantly. The same information arrives from multiple peers within a few seconds.
 
 ### MemberList
