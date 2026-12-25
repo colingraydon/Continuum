@@ -144,10 +144,17 @@ the default trade-off in LevelDB and Cassandra) favors decompression speed
 over ratio. That is the right fit for a read path that decompresses a 4 KiB
 block per point lookup. The writer uses S2's Snappy-compatible encoder, since
 the S2-only encoders are deprecated upstream. The reader's S2 decoder reads
-both forms, so tables written before the switch need no migration. The
-decision is made block by block. A block that the
-encoder cannot shrink is stored raw and marked by its type byte. So mixed
-tables need no global flag, and future codecs only need a new type value.
+both forms, so tables written before the switch need no migration.
+
+Upstream points to MinLZ as the successor. Moving to it would need a new block
+type value and a second codec in the reader, and it would buy little: on store
+blocks the Snappy-compatible encoder compresses to the same size as S2, and S2
+decoding is not deprecated. So the tables stay on S2 until there's a measured
+reason to change.
+
+The decision is made block by block. A block that the encoder cannot shrink is
+stored raw and marked by its type byte. So mixed tables need no global flag,
+and future codecs only need a new type value.
 
 The block cache holds decompressed blocks and is shared store-wide. One
 byte-capped LRU (`BLOCK_CACHE_BYTES`, default 16 MiB) serves every table

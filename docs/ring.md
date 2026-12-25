@@ -36,7 +36,7 @@ The `Ceiling()` operation on the RBT is O(log n), where n is the total vnode cou
 
 A node with weight W receives `round(REPLICAS * W)` vnodes, minimum 1.
 
-A node with `SELF_WEIGHT=2.0` gets twice as many vnodes as a default node and handles roughly twice the key space. A node with `SELF_WEIGHT=0.5` gets half. This allows heterogeneous hardware, because a node with more memory or compute can absorb proportionally more load.
+A node with `SELF_WEIGHT=2.0` gets twice as many vnodes as a default node and handles roughly twice the key space. A node with `SELF_WEIGHT=0.5` gets half. This allows heterogeneous hardware, because a node with more memory or compute can absorb proportionally more load. Weights are capped at 16. Each node's weight reaches every other node over unauthenticated gossip, so without a cap one datagram claiming an enormous weight would make every node try to build billions of vnodes.
 
 ### Replication Node Walk
 
@@ -65,7 +65,7 @@ Two properties fall out of treating each DC as its own budget:
 - A DC absent from the table gets no replicas. The table must name every DC meant to carry data. `main.go` refuses to start if `SELF_DC` is empty or unlisted.
 - DCs never borrow from each other. A DC with fewer nodes than its target yields a short replica set rather than topping up from across the WAN. Topping up would relocate that DC's durability to the far side of the link that the feature exists to survive. `healthyReplicasDC` applies the same rule to sloppy quorum. Substitutes for an unhealthy owner come from that owner's own DC. So a whole-DC outage leaves the remote DC's set intact and reports every local owner for hinting.
 
-Cross-DC quorum control (`LOCAL_QUORUM`, `LOCAL_ONE`) and async cross-DC delivery are not implemented yet. See [multi-DC](multi-dc.md) for the staged plan.
+The `local_quorum` and `local_one` consistency levels build on this placement, counting acks only inside the coordinator's DC. See [multi-DC](multi-dc.md).
 
 ### Key Counters
 

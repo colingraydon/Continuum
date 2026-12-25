@@ -53,6 +53,19 @@ type Transport struct {
 	conn     *net.UDPConn
 	port     string
 	incoming chan *GossipMessage
+	// auth, when set, signs every datagram sent and drops any received
+	// without a valid tag. Nil sends and accepts unsigned datagrams.
+	auth *authenticator
+}
+
+// SetKeys turns on datagram authentication with keys (see ParseKeys). Every
+// node in the cluster must share a key: an authenticating node drops
+// unsigned datagrams, and an unsigned node cannot decode signed ones. Call
+// before Start. Empty keys leave authentication off.
+func (t *Transport) SetKeys(keys [][]byte) {
+	if len(keys) > 0 {
+		t.auth = &authenticator{keys: keys}
+	}
 }
 
 func NewTransport(port string) (*Transport, error) {
@@ -96,8 +109,15 @@ func (t *Transport) listen() {
 			return
 		}
 
+		data := buf[:n]
+		if t.auth != nil {
+			var ok bool
+			if data, ok = t.auth.open(data); !ok {
+				continue // unsigned, or signed with a key we do not hold
+			}
+		}
 		var msg GossipMessage
-		if err := json.Unmarshal(buf[:n], &msg); err != nil {
+		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
 		}
 
@@ -110,9 +130,18 @@ func (t *Transport) listen() {
 }
 
 func (t *Transport) Send(address string, msg *GossipMessage) error {
-	packets, err := encodePackets(msg, maxPacketBytes)
+	limit := maxPacketBytes
+	if t.auth != nil {
+		limit -= tagSize // the tag rides inside the same datagram budget
+	}
+	packets, err := encodePackets(msg, limit)
 	if err != nil {
 		return err
+	}
+	if t.auth != nil {
+		for i, p := range packets {
+			packets[i] = t.auth.seal(p)
+		}
 	}
 
 	addr, err := net.ResolveUDPAddr("udp", address)

@@ -47,7 +47,7 @@ services:
       - continuum
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     ports:
       - "9090:9090"
     volumes:
@@ -56,7 +56,7 @@ services:
       - continuum
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.1
     ports:
       - "3000:3000"
     depends_on:

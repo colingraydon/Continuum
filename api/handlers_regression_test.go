@@ -115,3 +115,15 @@ func TestDeleteKey_QuorumOneStillFansOut(t *testing.T) {
 		t.Fatal("replica never received the W=1 delete")
 	}
 }
+
+// POST /gossip decodes members from the request body and merges them. A JSON
+// null member used to reach Merge as a nil pointer and panic the handler.
+func TestGossipEndpointIgnoresNullMember(t *testing.T) {
+	h := newTestHandler(t)
+	req := httptest.NewRequest(http.MethodPost, "/gossip", strings.NewReader(`{"members":[null]}`))
+	w := httptest.NewRecorder()
+	BuildMux(h).ServeHTTP(w, req)
+	if w.Code >= 500 {
+		t.Fatalf("POST /gossip with a null member: status %d", w.Code)
+	}
+}

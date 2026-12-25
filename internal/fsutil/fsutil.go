@@ -1,9 +1,12 @@
 // Package fsutil holds the small crash-safe filesystem primitives shared by
-// the persistence layers (table manifest, Merkle snapshots).
+// the persistence layers (table manifest, Merkle snapshots, log decoding).
 package fsutil
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -49,4 +52,32 @@ func SyncDir(path string) error {
 	}
 	defer func() { _ = f.Close() }()
 	return f.Sync()
+}
+
+// maxPrealloc caps the up-front allocation in ReadN.
+const maxPrealloc = 1 << 20
+
+// ReadN reads exactly n bytes from r, like io.ReadFull into a fresh buffer.
+// Persistence formats prefix records and strings with a length that is read
+// before anything can vouch for it, and a corrupt length would otherwise
+// demand up to 4 GiB. Up to 1 MiB is allocated at once; beyond that the
+// buffer grows only as bytes arrive, so a length that runs past the data
+// costs about the data's size. Like io.ReadFull, it returns io.EOF if r ends
+// before any byte and io.ErrUnexpectedEOF if it ends partway.
+func ReadN(r io.Reader, n uint64) ([]byte, error) {
+	if n <= maxPrealloc {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(r, buf)
+		return buf, err
+	}
+	var buf bytes.Buffer
+	buf.Grow(maxPrealloc)
+	m, err := io.CopyN(&buf, r, int64(min(n, 1<<62)))
+	if errors.Is(err, io.EOF) && m > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

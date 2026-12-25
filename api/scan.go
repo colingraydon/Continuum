@@ -181,7 +181,7 @@ func (h *Handler) remoteScan(address string, params scanParams) ([]ScanItem, err
 	q.Set("prefix", params.prefix)
 	q.Set("after", params.after)
 	q.Set("limit", strconv.Itoa(params.limit))
-	u := url.URL{Scheme: "http", Host: address, Path: "/keys", RawQuery: q.Encode()}
+	u := url.URL{Scheme: h.scheme, Host: address, Path: "/keys", RawQuery: q.Encode()}
 	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
