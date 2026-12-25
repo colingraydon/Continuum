@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"testing"
 
+	"github.com/klauspost/compress/s2"
 	"github.com/twmb/murmur3"
 )
 
@@ -274,5 +275,29 @@ func TestReadsVersion1Table(t *testing.T) {
 	}
 	if err := it.Err(); err != nil || i != len(entries) {
 		t.Fatalf("iterated %d entries, err=%v", i, err)
+	}
+}
+
+// Tables written before the switch to the Snappy-compatible encoder hold
+// blocks from the S2-only encoder. The reader must keep decoding them, or
+// upgrading would strand every existing table.
+func TestReadsBlockFromS2OnlyEncoder(t *testing.T) {
+	value := bytes.Repeat([]byte("legacy-s2-value "), 64)
+	data := buildTable(t, Options{DisableCompression: true}, []kv{{[]byte("a"), value}})
+	f, err := decodeFooter(data[len(data)-footerSize:])
+	if err != nil {
+		t.Fatalf("decodeFooter: %v", err)
+	}
+	index, _, err := decodeIndexBlock(data[f.indexOff : f.indexOff+f.indexLen])
+	if err != nil {
+		t.Fatalf("decodeIndexBlock: %v", err)
+	}
+	raw := data[index[0].offset : index[0].offset+uint64(index[0].length)-5] // strip type and CRC
+
+	block := append(s2.Encode(nil, raw), blockTypeS2) //nolint:staticcheck // the deprecated encoder is the point
+	r := openTable(t, buildBadBlockTable(block))
+	got, ok, err := r.Get([]byte("a"))
+	if err != nil || !ok || !bytes.Equal(got, value) {
+		t.Fatalf("S2-only block: ok=%v err=%v value matches=%v", ok, err, bytes.Equal(got, value))
 	}
 }
