@@ -65,20 +65,20 @@ func TestPersistent_DrainSurvivesRestart(t *testing.T) {
 
 func TestPersistent_CapEvictionSurvivesRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "hints")
-	const cap = 3
-	hs := reopen(t, dir, cap, time.Hour)
-	for i := 0; i < cap+2; i++ {
+	const perNode = 3
+	hs := reopen(t, dir, perNode, time.Hour)
+	for i := 0; i < perNode+2; i++ {
 		hs.Store("nodeA", Hint{Key: string(rune('a' + i)), At: time.Now()})
 	}
 	if err := hs.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	hs2 := reopen(t, dir, cap, time.Hour)
+	hs2 := reopen(t, dir, perNode, time.Hour)
 	defer hs2.Close()
 	got := hs2.Drain("nodeA")
-	if len(got) != cap {
-		t.Fatalf("want %d hints after eviction + restart, got %d", cap, len(got))
+	if len(got) != perNode {
+		t.Fatalf("want %d hints after eviction + restart, got %d", perNode, len(got))
 	}
 	// The two oldest ('a','b') were evicted; the survivors are c,d,e in order.
 	want := []string{"c", "d", "e"}

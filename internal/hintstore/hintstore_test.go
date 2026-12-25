@@ -38,17 +38,17 @@ func TestStore_DrainUnknownNode(t *testing.T) {
 }
 
 func TestStore_CapEvictsOldest(t *testing.T) {
-	const cap = 3
-	hs := New(cap, time.Hour)
+	const perNode = 3
+	hs := New(perNode, time.Hour)
 
-	// Store cap+2 hints; the first two should be evicted.
-	for i := range cap + 2 {
+	// Store perNode+2 hints (two over the cap); the first two should be evicted.
+	for i := range perNode + 2 {
 		hs.Store("nodeA", Hint{Key: string(rune('a' + i)), At: time.Now()})
 	}
 
 	hints := hs.Drain("nodeA")
-	if len(hints) != cap {
-		t.Fatalf("want %d hints after cap eviction, got %d", cap, len(hints))
+	if len(hints) != perNode {
+		t.Fatalf("want %d hints after cap eviction, got %d", perNode, len(hints))
 	}
 	// Oldest two evicted: remaining should start from index 2.
 	if hints[0].Key != string(rune('a'+2)) {
