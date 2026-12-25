@@ -49,7 +49,7 @@ flowchart TD
 
 | Layer | Package | Role |
 | ----- | ------- | ---- |
-| Hash Ring | `internal/ring` | Routes keys to nodes via consistent hashing and spreads replicas across failure-domain zones. Nodes also carry a data-center label, which is surfaced today. DC-aware placement is planned (see [multi-DC](multi-dc.md)) |
+| Hash Ring | `internal/ring` | Routes keys to nodes via consistent hashing and spreads replicas across failure-domain zones. With per-DC replica counts configured, it places a full replica set in each data center (see [multi-DC](multi-dc.md)) |
 | Gossip | `internal/gossip` | Membership, failure detection, cluster convergence |
 | KV Store | `internal/store` | LSM storage engine: memtable with vector clock versioning, flushes to SSTables, merged reads across generations |
 | WAL + SSTables | `internal/wal`, `internal/sstable` | Append-only log with CRC framing, plus immutable sorted tables with bloom filters. Recovery opens the tables and replays the WAL tail |
