@@ -258,6 +258,9 @@ func (ml *MemberList) Merge(incoming []*Member) {
 	var events []memberEvent
 	beforeInc := ml.self.Incarnation
 	for _, m := range incoming {
+		if m == nil || m.ID == "" {
+			continue // see validMembers: callers hand Merge decoded network input
+		}
 		if m.ID == ml.self.ID {
 			ml.refuteSelf(m)
 			continue

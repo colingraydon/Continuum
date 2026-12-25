@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/twmb/murmur3"
+
+	"github.com/colingraydon/continuum/internal/fsutil"
 )
 
 // Snapshot file layout:
@@ -439,8 +441,8 @@ func readLenString16(r io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	buf, err := fsutil.ReadN(r, uint64(n))
+	if err != nil {
 		return "", err
 	}
 	return string(buf), nil
@@ -451,9 +453,10 @@ func readLenString32(r io.Reader) (string, error) {
 	if _, err := io.ReadFull(r, b[:]); err != nil {
 		return "", err
 	}
-	n := binary.BigEndian.Uint32(b[:])
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	// The length is read before anything vouches for it; ReadN keeps a
+	// corrupt one from allocating up to 4 GiB.
+	buf, err := fsutil.ReadN(r, uint64(binary.BigEndian.Uint32(b[:])))
+	if err != nil {
 		return "", err
 	}
 	return string(buf), nil

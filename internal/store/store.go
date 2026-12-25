@@ -108,22 +108,22 @@ type WAL interface {
 // that a generation holding a key holds its complete merged sibling set —
 // so a lookup stops at the first generation that contains the key.
 type Store struct {
-	mu         sync.RWMutex
-	mem        *memtable   // active write set (ordered skiplist)
-	frozen     *memtable   // non-nil while a flush is in progress or pending retry
-	tables     []liveTable // immutable readers, newest first
-	onUpdate   func(key string, hash uint32)
-	onEvict    func(key string)
-	wal        WAL // nil = memory-only mode
-	lastSeq    uint64
-	flushDir   string // "" = flushing disabled
-	flushBytes int64
-	flushing   bool
-	maxTableSeq   uint64 // highest WAL sequence any attached table covers
-	nextFileNum   uint64 // next table file number to allocate
-	compacting    bool
-	compaction    compactionPolicy
-	blockCache    *sstable.Cache // shared across all table readers; nil = uncached
+	mu          sync.RWMutex
+	mem         *memtable   // active write set (ordered skiplist)
+	frozen      *memtable   // non-nil while a flush is in progress or pending retry
+	tables      []liveTable // immutable readers, newest first
+	onUpdate    func(key string, hash uint32)
+	onEvict     func(key string)
+	wal         WAL // nil = memory-only mode
+	lastSeq     uint64
+	flushDir    string // "" = flushing disabled
+	flushBytes  int64
+	flushing    bool
+	maxTableSeq uint64 // highest WAL sequence any attached table covers
+	nextFileNum uint64 // next table file number to allocate
+	compacting  bool
+	compaction  compactionPolicy
+	blockCache  *sstable.Cache // shared across all table readers; nil = uncached
 	// tablesRW guards table-reader lifetime. Lock-free reads (Get, KeyHashes)
 	// hold it shared while reading from table files outside s.mu; compaction
 	// takes it exclusively before closing retired readers, so a closed reader
