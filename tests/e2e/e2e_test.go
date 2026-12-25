@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -39,6 +40,16 @@ type testNode struct {
 	addr    string
 	baseURL string
 	cmd     *exec.Cmd
+	// client talks to the node; nil means http.DefaultClient. TLS nodes get
+	// one that trusts the test CA.
+	client *http.Client
+}
+
+func (n *testNode) httpc() *http.Client {
+	if n.client != nil {
+		return n.client
+	}
+	return http.DefaultClient
 }
 
 // nodePorts reserves an HTTP (TCP) and a gossip (UDP) port for one node and
@@ -57,6 +68,14 @@ func nodePorts(t *testing.T) (httpPort, gossipPort string) {
 // WRITE_QUORUM, READ_QUORUM, etc. The node is stopped on test cleanup.
 func startNode(t *testing.T, extraEnv ...string) *testNode {
 	t.Helper()
+	return startNodeWith(t, nil, extraEnv...)
+}
+
+// startNodeWith is startNode, plus TLS when pki is non-nil: the node serves
+// HTTPS and dials its peers over it, with a certificate pki issues for
+// 127.0.0.1, and the returned node's client trusts pki's CA.
+func startNodeWith(t *testing.T, pki *harness.PKI, extraEnv ...string) *testNode {
+	t.Helper()
 	httpPort, gossipPort := nodePorts(t)
 	id := "node-" + httpPort
 	addr := "127.0.0.1:" + httpPort
@@ -70,6 +89,13 @@ func startNode(t *testing.T, extraEnv ...string) *testNode {
 		"READ_QUORUM=1",
 		"REPLICA_TIMEOUT_MS=2000",
 	)
+	scheme, client := "http", (*http.Client)(nil)
+	if pki != nil {
+		cert, key := pki.Issue(t, id, "127.0.0.1")
+		env = append(env, "TLS_CERT_FILE="+cert, "TLS_KEY_FILE="+key, "TLS_CA_FILE="+pki.CAFile)
+		scheme = "https"
+		client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pki.Pool}}}
+	}
 	env = append(env, extraEnv...)
 
 	cmd := exec.Command(binaryPath)
@@ -81,7 +107,7 @@ func startNode(t *testing.T, extraEnv ...string) *testNode {
 		t.Fatalf("failed to start node %s: %v", id, err)
 	}
 
-	n := &testNode{id: id, addr: addr, baseURL: "http://" + addr, cmd: cmd}
+	n := &testNode{id: id, addr: addr, baseURL: scheme + "://" + addr, cmd: cmd, client: client}
 
 	t.Cleanup(func() {
 		cmd.Process.Signal(syscall.SIGTERM)
@@ -96,7 +122,7 @@ func (n *testNode) waitHealthy(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(n.baseURL + "/health")
+		resp, err := n.httpc().Get(n.baseURL + "/health")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -111,7 +137,7 @@ func (n *testNode) waitHealthy(t *testing.T) {
 func (n *testNode) registerPeer(t *testing.T, peer *testNode) {
 	t.Helper()
 	body := fmt.Sprintf(`{"id": %q, "address": %q}`, peer.id, peer.addr)
-	resp, err := http.Post(n.baseURL+"/nodes", "application/json", strings.NewReader(body))
+	resp, err := n.httpc().Post(n.baseURL+"/nodes", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("registerPeer %s -> %s: %v", n.id, peer.id, err)
 	}
@@ -126,7 +152,7 @@ func (n *testNode) put(t *testing.T, key, value string) int {
 		t.Fatalf("failed to build PUT: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := n.httpc().Do(req)
 	if err != nil {
 		t.Fatalf("PUT /keys/%s on %s: %v", key, n.id, err)
 	}
@@ -136,7 +162,7 @@ func (n *testNode) put(t *testing.T, key, value string) int {
 
 func (n *testNode) get(t *testing.T, key string) (nodeResponse, int) {
 	t.Helper()
-	resp, err := http.Get(n.baseURL + "/keys/" + key)
+	resp, err := n.httpc().Get(n.baseURL + "/keys/" + key)
 	if err != nil {
 		t.Fatalf("GET /keys/%s on %s: %v", key, n.id, err)
 	}
@@ -161,7 +187,7 @@ func (n *testNode) seedWrite(t *testing.T, key, value, clocksJSON string) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Proxied-From", "test")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := n.httpc().Do(req)
 	if err != nil {
 		t.Fatalf("seedWrite on %s: %v", n.id, err)
 	}
@@ -175,7 +201,7 @@ func (n *testNode) delete(t *testing.T, key string) int {
 		t.Fatalf("failed to build DELETE: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := n.httpc().Do(req)
 	if err != nil {
 		t.Fatalf("DELETE /keys/%s on %s: %v", key, n.id, err)
 	}
@@ -585,7 +611,7 @@ func TestProcessGracefulShutdown(t *testing.T) {
 func (n *testNode) scanPage(t *testing.T, prefix, after string, limit int) (keys []string, next string) {
 	t.Helper()
 	url := fmt.Sprintf("%s/keys?prefix=%s&after=%s&limit=%d", n.baseURL, prefix, after, limit)
-	resp, err := http.Get(url)
+	resp, err := n.httpc().Get(url)
 	if err != nil {
 		t.Fatalf("GET /keys scan on %s: %v", n.id, err)
 	}

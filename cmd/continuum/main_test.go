@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/tls"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/colingraydon/continuum/api"
 	"github.com/colingraydon/continuum/internal/gossip"
+	"github.com/colingraydon/continuum/internal/tlsconf"
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 func TestLoadConfig_SelfDC(t *testing.T) {
@@ -114,7 +117,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 // Every timeout must be set: a zero one means a slow client can hold a
 // connection open forever at that stage of the request.
 func TestNewHTTPServerSetsTimeouts(t *testing.T) {
-	srv := newHTTPServer(":0", http.NotFoundHandler())
+	srv := newHTTPServer(":0", http.NotFoundHandler(), nil)
 	for name, d := range map[string]time.Duration{
 		"ReadHeaderTimeout": srv.ReadHeaderTimeout,
 		"ReadTimeout":       srv.ReadTimeout,
@@ -325,5 +328,34 @@ func TestLoadConfig_NoDCReplicationLeavesFactorAlone(t *testing.T) {
 	}
 	if cfg.replicationFactor != 3 {
 		t.Errorf("replicationFactor = %d, want 3", cfg.replicationFactor)
+	}
+}
+
+func TestLoadNodeTLS(t *testing.T) {
+	server, client, err := loadNodeTLS(tlsconf.Files{})
+	if err != nil || server != nil || client != nil {
+		t.Fatalf("plaintext: %v %v %v, want all nil", server, client, err)
+	}
+
+	pki := harness.NewPKI(t)
+	cert, key := pki.Issue(t, "node1", "127.0.0.1")
+	server, client, err = loadNodeTLS(tlsconf.Files{Cert: cert, Key: key, CA: pki.CAFile})
+	if err != nil || server == nil || client == nil || client.RootCAs == nil {
+		t.Fatalf("TLS: server=%v client=%v err=%v", server, client, err)
+	}
+
+	if _, _, err := loadNodeTLS(tlsconf.Files{Cert: cert, Key: pki.CAFile}); err == nil {
+		t.Error("mismatched key accepted")
+	}
+	if _, _, err := loadNodeTLS(tlsconf.Files{Cert: cert, Key: key, CA: cert + ".absent"}); err == nil {
+		t.Error("missing CA file accepted")
+	}
+}
+
+// A server built with a TLS config carries it, so serve listens with TLS.
+func TestNewHTTPServerCarriesTLS(t *testing.T) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	if srv := newHTTPServer(":0", http.NotFoundHandler(), cfg); srv.TLSConfig != cfg {
+		t.Fatal("TLS config not set on the server")
 	}
 }

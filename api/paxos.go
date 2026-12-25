@@ -185,7 +185,7 @@ func (h *Handler) postPaxos(address, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, schemeHTTP+address+path, bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, h.nodeURL(address, path), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,17 +25,11 @@ import (
 )
 
 const (
-	contentTypeHeader   = "Content-Type"
-	contentTypeJSON     = "application/json"
-	keysPrefix          = "/keys/"
-	headerXProxiedFrom  = "X-Proxied-From"
-	headerXSessionClock = "X-Session-Clock"
-	// Node-to-node and client traffic is plaintext HTTP by design: Continuum
-	// assumes a trusted network, and transport security is a roadmap item
-	// rather than an oversight. See docs/security.md. Every "http://" in this
-	// package routes through this constant so the decision has one home; the
-	// NOSONAR suppresses go:S5332 here rather than at each call site.
-	schemeHTTP           = "http://" //NOSONAR
+	contentTypeHeader    = "Content-Type"
+	contentTypeJSON      = "application/json"
+	keysPrefix           = "/keys/"
+	headerXProxiedFrom   = "X-Proxied-From"
+	headerXSessionClock  = "X-Session-Clock"
 	errKeyRequired       = "key is required"
 	errInvalidBody       = "invalid request body"
 	errBodyTooLarge      = "request body too large"
@@ -71,6 +66,10 @@ type HandlerConfig struct {
 	// delivery, migration, scan scatter). The simulation harness injects an
 	// in-memory network with seeded faults here; production leaves it nil.
 	Transport http.RoundTripper
+	// TLS, when non-nil, makes every node-to-node request HTTPS, verified with
+	// this configuration. It must match the cluster: either every node serves
+	// TLS or none does. Nil keeps plaintext HTTP. See internal/tlsconf.
+	TLS *tls.Config
 	// MaxBodyBytes caps the JSON body a client sends to the key endpoints, and
 	// the node, gossip and replicate endpoints. It is also the effective cap
 	// on a value's size. Zero means DefaultMaxBodyBytes.
@@ -141,6 +140,9 @@ type Handler struct {
 	// observed by this node's coordinator side.
 	ballotCounter atomic.Uint64
 
+	// scheme is "https" when node-to-node requests use TLS, else "http".
+	scheme string
+
 	// maxBodyBytes and maxInternalBodyBytes cap request bodies; see
 	// HandlerConfig.
 	maxBodyBytes         int64
@@ -148,6 +150,7 @@ type Handler struct {
 }
 
 func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg HandlerConfig, hs *hintstore.HintStore) *Handler {
+	transport := nodeTransport(cfg)
 	return &Handler{
 		ring:                 r,
 		aggregator:           stats.NewAggregator(r, ml),
@@ -160,10 +163,11 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		writeQuorum:          cfg.WriteQuorum,
 		readQuorum:           cfg.ReadQuorum,
 		startTime:            time.Now(),
-		replicaClient:        &http.Client{Timeout: cfg.ReplicaTimeout, Transport: cfg.Transport},
-		crossDCClient:        &http.Client{Timeout: crossDCTimeout(cfg), Transport: cfg.Transport},
-		casClient:            &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: cfg.Transport},
+		replicaClient:        &http.Client{Timeout: cfg.ReplicaTimeout, Transport: transport},
+		crossDCClient:        &http.Client{Timeout: crossDCTimeout(cfg), Transport: transport},
+		casClient:            &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: transport},
 		acceptor:             paxos.NewAcceptor(),
+		scheme:               NodeScheme(cfg.TLS),
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
 		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
 	}
@@ -200,6 +204,32 @@ func decodeBody(w http.ResponseWriter, req *http.Request, limit int64, v any) bo
 	}
 	http.Error(w, errInvalidBody, http.StatusBadRequest)
 	return false
+}
+
+// NodeScheme is the URL scheme for node-to-node requests: https when the node
+// dials its peers with TLS, http otherwise.
+func NodeScheme(tlsCfg *tls.Config) string {
+	if tlsCfg != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// nodeTransport is the RoundTripper every node-to-node client shares. An
+// injected transport (the simulation's in-memory network) wins; otherwise a
+// TLS configuration gets its own clone of the default transport.
+func nodeTransport(cfg HandlerConfig) http.RoundTripper {
+	if cfg.Transport != nil || cfg.TLS == nil {
+		return cfg.Transport
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = cfg.TLS
+	return t
+}
+
+// nodeURL is the URL of path on the peer at address.
+func (h *Handler) nodeURL(address, path string) string {
+	return h.scheme + "://" + address + path
 }
 
 // crossDCTimeout resolves the WAN replica budget, defaulting to the same-DC one
@@ -1394,7 +1424,7 @@ func (h *Handler) replicateWriteToSync(address, dc, key string, wr keyWrite, clo
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(method, replicaKeyURL(address, key), bytes.NewReader(body))
+	req, err := http.NewRequest(method, h.replicaKeyURL(address, key), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -1427,15 +1457,15 @@ func (h *Handler) replicateDeleteToSync(address, dc, key string, clocks map[stri
 // replica stores the write under a truncated key (an ack that counts toward
 // quorum for the wrong key), and a "%" fails to parse at all. "/" is left
 // as-is, which the replica's TrimPrefix reads back unchanged.
-func replicaKeyURL(address, key string) string {
-	u := url.URL{Scheme: "http", Host: address, Path: keysPrefix + key}
+func (h *Handler) replicaKeyURL(address, key string) string {
+	u := url.URL{Scheme: h.scheme, Host: address, Path: keysPrefix + key}
 	return u.String()
 }
 
 // readFromReplica fetches the local entry for key from a replica node. The
 // response includes the vector clock so the coordinator can merge versions.
 func (h *Handler) readFromReplica(address, key string) (NodeResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, replicaKeyURL(address, key), nil)
+	req, err := http.NewRequest(http.MethodGet, h.replicaKeyURL(address, key), nil)
 	if err != nil {
 		return NodeResponse{}, err
 	}

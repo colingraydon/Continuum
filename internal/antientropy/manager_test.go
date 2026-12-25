@@ -2,6 +2,7 @@ package antientropy
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -634,5 +635,30 @@ func TestSyncBucket_FetchSyncKeysError(t *testing.T) {
 	err := mgr.syncBucket(addr, 0, merkle.New(), 0, make(map[string][]syncSibling))
 	if err == nil {
 		t.Error("expected error when fetching sync keys fails")
+	}
+}
+
+// SetTLS switches sync requests to HTTPS with the given config, and keeps a
+// transport the simulation injected.
+func TestSetTLS(t *testing.T) {
+	m := newBare(ring.NewRing(10), store.New(), "self", 2, time.Second)
+	if got := m.syncURL("h:1", "/sync"); got != "http://h:1/sync" {
+		t.Fatalf("plaintext syncURL = %q", got)
+	}
+	cfg := &tls.Config{ServerName: "x"}
+	m.SetTLS(cfg)
+	if got := m.syncURL("h:1", "/sync"); got != "https://h:1/sync" {
+		t.Fatalf("TLS syncURL = %q", got)
+	}
+	if tr, ok := m.client.Transport.(*http.Transport); !ok || tr.TLSClientConfig != cfg {
+		t.Fatalf("transport after SetTLS = %#v", m.client.Transport)
+	}
+
+	injected := &http.Transport{}
+	m2 := newBare(ring.NewRing(10), store.New(), "self", 2, time.Second)
+	m2.SetHTTPTransport(injected)
+	m2.SetTLS(cfg)
+	if m2.client.Transport != injected {
+		t.Fatal("SetTLS replaced an injected transport")
 	}
 }
