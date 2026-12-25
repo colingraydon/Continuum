@@ -60,6 +60,8 @@ type config struct {
 	maxInternalBodyBytes int64
 	// tls names the node's certificate files; all empty keeps plaintext.
 	tls tlsconf.Files
+	// gossipKeys authenticate gossip datagrams; nil leaves them unsigned.
+	gossipKeys [][]byte
 }
 
 func getEnvInt(key string, dflt int) int {
@@ -181,6 +183,10 @@ func loadConfig() config {
 	if err := tlsFiles.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	gossipKeys, err := gossip.ParseKeys(getEnvString("GOSSIP_KEY", ""))
+	if err != nil {
+		log.Fatalf("GOSSIP_KEY: %v", err)
+	}
 
 	// Per-DC targets replace the cluster-wide factor rather than sitting beside
 	// it, so quorum math keeps working off a single total.
@@ -236,6 +242,7 @@ func loadConfig() config {
 		maxBodyBytes:          int64(getEnvPositiveInt("MAX_BODY_BYTES", int(api.DefaultMaxBodyBytes))),
 		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
 		tls:                   tlsFiles,
+		gossipKeys:            gossipKeys,
 	}
 }
 
@@ -540,6 +547,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create gossip transport: %v", err)
 	}
+	transport.SetKeys(cfg.gossipKeys)
 
 	g := gossip.NewGossiper(cfg.selfID, cfg.gossipPort, ml, transport)
 

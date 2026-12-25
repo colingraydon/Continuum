@@ -19,8 +19,9 @@ inject traffic. Concretely:
   (`POST /nodes`), or write to any key as a replica sub-write.
 - The client API is unauthenticated. There are no users, tokens, roles, or
   per-key access control.
-- Gossip is unauthenticated UDP. A peer that can reach the gossip port can
-  assert membership state, including marking other nodes dead.
+- Gossip is unauthenticated UDP unless [`GOSSIP_KEY`](#gossip-authentication)
+  is set. Without it, a peer that can reach the gossip port can assert
+  membership state, including marking other nodes dead.
 
 Deploy it accordingly. Run it inside a private network or VPC, and never
 expose it to the public internet. Use network-level controls (security groups,
@@ -42,7 +43,8 @@ the system roots are used. TLS 1.3 is the minimum.
   startup error.
 - Certificates are read at startup. To rotate one, restart the node.
 
-TLS covers HTTP only. Gossip is still plaintext UDP.
+TLS covers HTTP only. Gossip stays plaintext UDP, but
+[`GOSSIP_KEY`](#gossip-authentication) can authenticate it.
 
 ### Peer certificates
 
@@ -74,6 +76,26 @@ HTTP protocol is insecure") used to be suppressed on a `schemeHTTP` constant in
 `api` and `internal/antientropy`. Now that the scheme follows the TLS setting,
 those constants and their `//NOSONAR` comments are gone.
 
+## Gossip authentication
+
+Set `GOSSIP_KEY` to a secret shared by every node, at least 32 bytes long.
+Every gossip datagram then carries an HMAC-SHA256 tag over its contents, and
+a node drops any datagram whose tag doesn't verify before it decodes a byte
+of it. Without the key, nobody can join the gossip, mark a node dead, or
+change what a datagram says.
+
+- Every node must share the key. A node with a key drops unsigned datagrams,
+  and a node without one can't decode signed ones.
+- To rotate the key, list both keys, comma-separated. A node signs with the
+  first and accepts any of them. Roll out `new,old`, then `new`.
+- A datagram is signed, not encrypted. Member addresses and states can still
+  be read by anyone on the network.
+- A captured datagram could be replayed, but it carries only old incarnation
+  and heartbeat numbers, so the merge rules discard it in favor of newer state.
+- This covers the UDP transport only. The HTTP `POST /gossip` route is not
+  covered by the key. With [peer certificates](#peer-certificates) required,
+  that route needs a cluster certificate instead.
+
 ## Not in scope today
 
 Each of these is a real gap. They are listed so that the boundary is explicit
@@ -87,8 +109,9 @@ rather than implied:
 - Cluster join authorization without TLS. Unless peer certificates are
   required, `POST /nodes` accepts any caller, so ring membership is only as
   safe as the network.
-- Gossip authentication. There is no shared secret or signature over membership
-  claims, so a reachable attacker can drive the failure detector.
+- Gossip confidentiality and per-node gossip identity. `GOSSIP_KEY` proves a
+  datagram came from some key holder, but it does not encrypt the datagram or
+  show which node sent it.
 - Encryption at rest. SSTables, the WAL, and the hint log are written in
   the clear. Use disk-level encryption where that matters.
 - Rate limiting and quotas. There is no admission control on the request

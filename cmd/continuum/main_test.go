@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -365,5 +366,16 @@ func TestRequirePeerCertParse(t *testing.T) {
 		if got := requirePeerCert(v); got != want {
 			t.Errorf("requirePeerCert(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+func TestLoadConfig_GossipKey(t *testing.T) {
+	t.Setenv("GOSSIP_KEY", strings.Repeat("k", gossip.MinKeyBytes)+","+strings.Repeat("o", gossip.MinKeyBytes))
+	if keys := loadConfig().gossipKeys; len(keys) != 2 {
+		t.Fatalf("GOSSIP_KEY with two keys parsed to %d", len(keys))
+	}
+	t.Setenv("GOSSIP_KEY", "")
+	if keys := loadConfig().gossipKeys; keys != nil {
+		t.Fatalf("empty GOSSIP_KEY parsed to %d keys, want none", len(keys))
 	}
 }
