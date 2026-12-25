@@ -1,9 +1,11 @@
 package main
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/colingraydon/continuum/api"
 	"github.com/colingraydon/continuum/internal/gossip"
 )
 
@@ -66,7 +68,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	for _, key := range []string{
 		"REPLICAS", "REPLICATION_FACTOR", "WRITE_QUORUM", "READ_QUORUM",
 		"SELF_ADDRESS", "SELF_ID", "GOSSIP_PORT", "SEED_NODES",
-		"REPLICA_TIMEOUT_MS", "SELF_WEIGHT",
+		"REPLICA_TIMEOUT_MS", "SELF_WEIGHT", "MAX_BODY_BYTES", "MAX_INTERNAL_BODY_BYTES",
 	} {
 		t.Setenv(key, "")
 	}
@@ -102,6 +104,26 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	}
 	if cfg.selfWeight != 1.0 {
 		t.Errorf("expected selfWeight=1.0, got %f", cfg.selfWeight)
+	}
+	if cfg.maxBodyBytes != api.DefaultMaxBodyBytes || cfg.maxInternalBodyBytes != api.DefaultMaxInternalBodyBytes {
+		t.Errorf("expected body limits %d/%d, got %d/%d", api.DefaultMaxBodyBytes,
+			api.DefaultMaxInternalBodyBytes, cfg.maxBodyBytes, cfg.maxInternalBodyBytes)
+	}
+}
+
+// Every timeout must be set: a zero one means a slow client can hold a
+// connection open forever at that stage of the request.
+func TestNewHTTPServerSetsTimeouts(t *testing.T) {
+	srv := newHTTPServer(":0", http.NotFoundHandler())
+	for name, d := range map[string]time.Duration{
+		"ReadHeaderTimeout": srv.ReadHeaderTimeout,
+		"ReadTimeout":       srv.ReadTimeout,
+		"WriteTimeout":      srv.WriteTimeout,
+		"IdleTimeout":       srv.IdleTimeout,
+	} {
+		if d <= 0 {
+			t.Errorf("%s is unset", name)
+		}
 	}
 }
 

@@ -72,7 +72,11 @@ rather than implied:
 - Encryption at rest. SSTables, the WAL, and the hint log are written in
   the clear. Use disk-level encryption where that matters.
 - Rate limiting and quotas. There is no admission control on the request
-  path (see the backpressure item in the README roadmap).
+  path (see the backpressure item in the README roadmap). Two limits do
+  apply: request bodies are capped (`MAX_BODY_BYTES`, `MAX_INTERNAL_BODY_BYTES`),
+  and the HTTP server times out slow headers, bodies, writes and idle
+  connections, so a single slow or oversized request cannot hold a node's
+  memory or sockets indefinitely.
 
 ## See Also
 
