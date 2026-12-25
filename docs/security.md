@@ -6,18 +6,19 @@
 
 ## Trust model
 
-Continuum assumes a trusted network. It assumes that the same party operates
-every node, on a network where an attacker can neither read nor inject
-traffic. Concretely:
+By default Continuum assumes a trusted network. It assumes that the same party
+operates every node, on a network where an attacker can neither read nor
+inject traffic. Concretely:
 
-- Node-to-node traffic is plaintext HTTP. Replica writes, quorum reads, read
-  repair, anti-entropy sync, paxos phases, hint delivery, and migration all ride
-  unencrypted HTTP.
+- Node-to-node traffic is plaintext HTTP unless [TLS](#transport-security) is
+  configured. Replica writes, quorum reads, read repair, anti-entropy sync,
+  paxos phases, hint delivery, and migration all ride it.
 - There is no authentication between nodes. Any host that can reach a node's
   HTTP port can register itself into the ring (`POST /nodes`), read any key, or
-  write to any key as a replica sub-write.
-- The client API is unauthenticated plaintext HTTP. There are no users,
-  tokens, roles, or per-key access control.
+  write to any key as a replica sub-write. TLS encrypts this traffic but does
+  not yet authenticate the caller.
+- The client API is unauthenticated. There are no users, tokens, roles, or
+  per-key access control.
 - Gossip is unauthenticated UDP. A peer that can reach the gossip port can
   assert membership state, including marking other nodes dead.
 
@@ -25,44 +26,36 @@ Deploy it accordingly. Run it inside a private network or VPC, and never
 expose it to the public internet. Use network-level controls (security groups,
 service mesh, mTLS sidecars) to provide whatever isolation the deployment needs.
 
-## What this means for the static analysis findings
+## Transport security
 
-SonarQube Cloud raises **`go:S5332`** ("Using HTTP protocol is insecure. Use
-HTTPS instead.") against the `http://` scheme literals in the node-to-node
-paths. Those findings are accurate, because the traffic really is plaintext.
-They describe the documented posture above rather than a defect.
+Set `TLS_CERT_FILE` and `TLS_KEY_FILE` to make a node serve HTTPS, on both the
+client and the node-to-node API, and dial its peers over HTTPS. `TLS_CA_FILE`
+names the CA bundle that peers' certificates are checked against. Without it,
+the system roots are used. TLS 1.3 is the minimum.
 
-The findings are not muted out of sight. Instead, each package routes every
-`http://` through a single `schemeHTTP` constant that carries the rationale and
-a `//NOSONAR`:
+- Every node in a cluster must agree. A TLS node refuses plaintext requests,
+  and a plaintext node cannot answer HTTPS. A mixed cluster fails its replica
+  writes rather than quietly falling back to plaintext.
+- A peer is dialed by the host in its `SELF_ADDRESS`, so each node's
+  certificate must name that host (as an IP or DNS SAN).
+- Setting only one of the certificate and key, or a CA without either, is a
+  startup error.
+- Certificates are read at startup. To rotate one, restart the node.
 
-| Package | Constant |
-| ------- | -------- |
-| `api` | `api/handlers.go` |
-| `internal/antientropy` | `internal/antientropy/manager.go` |
+TLS covers HTTP only. Gossip is still plaintext UDP.
 
-This has two consequences worth understanding:
-
-- The suppression is declarative and reviewable. It lives next to the
-  decision, in the repository, rather than in a SonarCloud project setting that
-  no reviewer sees. Automatic Analysis cannot express rule-level exclusions in
-  `.sonarcloud.properties`, because it supports only path scoping. Excluding
-  those files wholesale would drop the three most important files in the
-  codebase from analysis entirely.
-- `//NOSONAR` is blunt. It suppresses **any** issue Sonar raises on that line,
-  not just `go:S5332`. That is tolerable on a line that is a single string
-  constant and nothing else, and this is part of why the literals were
-  centralized.
-
-When transport security lands, both constants and this section go away together.
+Without TLS, the node-to-node URLs use `http`. SonarQube's `go:S5332` ("Using
+HTTP protocol is insecure") used to be suppressed on a `schemeHTTP` constant in
+`api` and `internal/antientropy`. Now that the scheme follows the TLS setting,
+those constants and their `//NOSONAR` comments are gone.
 
 ## Not in scope today
 
 Each of these is a real gap. They are listed so that the boundary is explicit
 rather than implied:
 
-- Transport security between nodes (TLS, or mTLS with per-node certificates).
-  This is the item that would retire the `go:S5332` suppressions.
+- Peer authentication (mTLS). TLS encrypts node-to-node traffic, but a node
+  does not yet check that a caller holds a cluster certificate.
 - Client authentication and authorization. There are no identities and no
   per-key ACLs.
 - Cluster join authorization. `POST /nodes` accepts any caller, so ring

@@ -25,6 +25,9 @@
 | `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes. Capped at `16` |
 | `SELF_ZONE` | (none) | Failure-domain label (rack, AZ). Replica placement spreads each key across distinct zones |
 | `SELF_DC` | (none) | Data-center label, the failure domain above `SELF_ZONE`. Drives per-DC placement when `REPLICATION_FACTOR_BY_DC` is set (see [multi-DC](multi-dc.md)) |
+| `TLS_CERT_FILE` | (none) | PEM certificate this node serves HTTPS with and presents to peers. Set with `TLS_KEY_FILE`; see [Security](security.md#transport-security) |
+| `TLS_KEY_FILE` | (none) | PEM private key for `TLS_CERT_FILE` |
+| `TLS_CA_FILE` | (none) | PEM CA bundle that peers' certificates are checked against. Empty uses the system roots |
 | `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |

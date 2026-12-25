@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
+	"github.com/colingraydon/continuum/internal/tlsconf"
 )
 
 type config struct {
@@ -56,6 +58,8 @@ type config struct {
 	blockCacheBytes      int64
 	maxBodyBytes         int64
 	maxInternalBodyBytes int64
+	// tls names the node's certificate files; all empty keeps plaintext.
+	tls tlsconf.Files
 }
 
 func getEnvInt(key string, dflt int) int {
@@ -168,6 +172,14 @@ func loadConfig() config {
 	if err := validateDCReplication(dcReplication, selfDC); err != nil {
 		log.Fatal(err)
 	}
+	tlsFiles := tlsconf.Files{
+		Cert: getEnvString("TLS_CERT_FILE", ""),
+		Key:  getEnvString("TLS_KEY_FILE", ""),
+		CA:   getEnvString("TLS_CA_FILE", ""),
+	}
+	if err := tlsFiles.Validate(); err != nil {
+		log.Fatal(err)
+	}
 
 	// Per-DC targets replace the cluster-wide factor rather than sitting beside
 	// it, so quorum math keeps working off a single total.
@@ -222,6 +234,7 @@ func loadConfig() config {
 		blockCacheBytes:       int64(getEnvInt("BLOCK_CACHE_BYTES", 16<<20)), // <= 0 disables the cache
 		maxBodyBytes:          int64(getEnvPositiveInt("MAX_BODY_BYTES", int(api.DefaultMaxBodyBytes))),
 		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
+		tls:                   tlsFiles,
 	}
 }
 
@@ -237,15 +250,42 @@ const (
 	httpIdleTimeout       = 2 * time.Minute
 )
 
-func newHTTPServer(addr string, h http.Handler) *http.Server {
+// newHTTPServer builds the node's server. A non-nil tlsCfg makes it serve
+// HTTPS; see serve.
+func newHTTPServer(addr string, h http.Handler, tlsCfg *tls.Config) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           h,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
 		WriteTimeout:      httpWriteTimeout,
 		IdleTimeout:       httpIdleTimeout,
 	}
+}
+
+// serve runs srv until it is shut down, over TLS when srv has a TLS config.
+// The certificate is already in that config, so no file names are passed.
+func serve(srv *http.Server) error {
+	if srv.TLSConfig != nil {
+		return srv.ListenAndServeTLS("", "")
+	}
+	return srv.ListenAndServe()
+}
+
+// loadNodeTLS builds the server and client TLS configurations from files.
+// Both are nil when TLS is not configured.
+func loadNodeTLS(files tlsconf.Files) (server, client *tls.Config, err error) {
+	if !files.Enabled() {
+		return nil, nil, nil
+	}
+	if server, err = files.Server(); err != nil {
+		return nil, nil, err
+	}
+	if client, err = files.Client(); err != nil {
+		return nil, nil, err
+	}
+	return server, client, nil
 }
 
 // advertiseHost extracts the host part of SELF_ADDRESS for building the
@@ -522,7 +562,14 @@ func main() {
 	if cfg.dataDir != "" {
 		merklePath = filepath.Join(cfg.dataDir, "merkle.json")
 	}
+	serverTLS, clientTLS, err := loadNodeTLS(cfg.tls)
+	if err != nil {
+		log.Fatalf("tls: %v", err)
+	}
 	ae := antientropy.NewWithSnapshot(r, s, cfg.selfID, cfg.replicationFactor, cfg.replicaTimeout, merklePath)
+	if clientTLS != nil {
+		ae.SetTLS(clientTLS)
+	}
 	ae.SetSyncInterval(cfg.syncInterval)
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
@@ -540,6 +587,7 @@ func main() {
 		CrossDCReplicaTimeout: cfg.crossDCReplicaTimeout,
 		MaxBodyBytes:          cfg.maxBodyBytes,
 		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
+		TLS:                   clientTLS,
 	}, hs)
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.
@@ -591,11 +639,11 @@ func main() {
 	}
 
 	mux := api.BuildMux(h)
-	srv := newHTTPServer(":"+bindPort, mux)
+	srv := newHTTPServer(":"+bindPort, mux, serverTLS)
 
 	go func() {
 		log.Printf("starting server on :%s (gossip on :%s) as %s", bindPort, cfg.gossipPort, cfg.selfID)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := serve(srv); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
 	}()
