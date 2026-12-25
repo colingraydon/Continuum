@@ -18,7 +18,9 @@ package paxos
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 
@@ -138,12 +140,19 @@ func replayLog(dir string) (keys map[string]*keyState, lastSeq uint64, replayed 
 	keys = make(map[string]*keyState)
 	for {
 		rec, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break // the end, or a torn tail the reader already stopped at
+		}
 		if err != nil {
-			break // io.EOF, or a torn tail already truncated by the reader
+			// Damage before the tail is corruption. Replaying only the prefix
+			// would forget the promises and accepts after it, so refuse.
+			r.Close()
+			return nil, 0, 0, fmt.Errorf("paxos: replay log: %w", err)
 		}
 		var lr logRecord
 		if err := json.Unmarshal(rec.Payload, &lr); err != nil {
-			continue // skip an undecodable record; the frame CRC already passed
+			r.Close()
+			return nil, 0, 0, fmt.Errorf("paxos: decode log record seq %d: %w", rec.Seq, err)
 		}
 		st := lr.State
 		keys[lr.Key] = &st
