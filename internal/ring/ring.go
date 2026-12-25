@@ -45,6 +45,13 @@ func (r *Ring) SetHealthFilter(fn func(nodeID string) bool) {
 	r.healthFilter = fn
 }
 
+// MaxWeight caps a node's capacity weight, so its vnode count is at most
+// MaxWeight times the base replica count. Weights arrive over unauthenticated
+// gossip, and an unbounded one set an unbounded vnode count: a single datagram
+// claiming weight 1e9 made every node that heard it try to insert ~1.5e11
+// vnodes. 16x covers any realistic mix of hardware.
+const MaxWeight = 16
+
 // AddNode adds a node with the default weight of 1.0, receiving r.replicas vnodes.
 func (r *Ring) AddNode(id, address string) {
 	r.AddWeightedNode(id, address, 1.0)
@@ -52,7 +59,8 @@ func (r *Ring) AddNode(id, address string) {
 
 // AddWeightedNode adds a node with a capacity weight relative to the base replica
 // count. A weight of 2.0 gives twice as many vnodes as the default; 0.5 gives half.
-// Weights <= 0 are treated as 1.0. The vnode count is always at least 1.
+// Weights <= 0 (and NaN) are treated as 1.0, and weights above MaxWeight are
+// capped at it. The vnode count is always at least 1.
 func (r *Ring) AddWeightedNode(id, address string, weight float64) {
 	r.AddZonedNode(id, address, "", weight)
 }
@@ -71,9 +79,10 @@ func (r *Ring) AddZonedNode(id, address, zone string, weight float64) {
 // surfaced but does not yet affect placement (multi-DC placement lands in a
 // later PR). Weight semantics match AddWeightedNode.
 func (r *Ring) AddZonedNodeDC(id, address, dc, zone string, weight float64) {
-	if weight <= 0 {
+	if !(weight > 0) { // also catches NaN
 		weight = 1.0
 	}
+	weight = min(weight, MaxWeight)
 	vnodes := int(math.Round(float64(r.replicas) * weight))
 	if vnodes < 1 {
 		vnodes = 1
