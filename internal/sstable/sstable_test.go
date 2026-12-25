@@ -27,7 +27,7 @@ func sortedEntries(n int) []kv {
 	return out
 }
 
-func buildTable(t *testing.T, opts Options, entries []kv) []byte {
+func buildTable(t testing.TB, opts Options, entries []kv) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := NewWriter(&buf, opts)
