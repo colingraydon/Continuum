@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -616,6 +617,48 @@ func TestReadFrame_TruncatedPayload(t *testing.T) {
 	_, err := readFrame(r)
 	if !errors.Is(err, errTornTail) {
 		t.Fatalf("expected errTornTail, got %v", err)
+	}
+}
+
+// The length field is read before the CRC can vouch for it. A corrupt header
+// claiming a ~4 GiB payload must not make recovery allocate 4 GiB: with
+// several logs replaying at startup that is an OOM kill, and the node never
+// comes up. The frame runs past the data, so it reads as a torn tail.
+func TestReadFrame_CorruptLengthDoesNotAllocateIt(t *testing.T) {
+	var hdr [headerSize]byte
+	binary.BigEndian.PutUint32(hdr[4:8], math.MaxUint32)
+	r := bytes.NewReader(append(hdr[:], make([]byte, 4096)...))
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := readFrame(r)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, errTornTail) {
+		t.Fatalf("expected errTornTail, got %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 64<<20 {
+		t.Fatalf("reading a corrupt header allocated %d MiB", grew>>20)
+	}
+}
+
+// A payload above the up-front allocation cap still round-trips.
+func TestReadFrame_LargePayload(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := bytes.Repeat([]byte("x"), 3*maxPrealloc+7)
+	if _, err := w.Append(big); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	r, _ := NewReader(dir)
+	defer r.Close()
+	rec, err := r.Next()
+	if err != nil || !bytes.Equal(rec.Payload, big) {
+		t.Fatalf("large payload did not round-trip: len=%d err=%v", len(rec.Payload), err)
 	}
 }
 
