@@ -6,3 +6,10 @@ linters:
       - path: "_test\\.go"
         linters:
           - errcheck
+
+# gofmt is a formatter in golangci-lint v2, so it runs only when listed here.
+# Without it, unformatted code passed lint: internal/store/store.go drifted
+# for months.
+formatters:
+  enable:
+    - gofmt
