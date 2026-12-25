@@ -4,7 +4,9 @@ package gossip
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -267,5 +269,24 @@ func TestEncodePacketsEmptyMemberList(t *testing.T) {
 	packets, err := encodePackets(&GossipMessage{Type: MessagePushPull, From: "n1"}, maxPacketBytes)
 	if err != nil || len(packets) != 1 {
 		t.Fatalf("empty member list: %d packets, err=%v", len(packets), err)
+	}
+}
+
+// A member that cannot be sent must fail the send loudly rather than be
+// dropped from the list in silence: one that JSON cannot encode (a NaN
+// weight), and one whose entry alone is larger than a packet.
+func TestSendRejectsUnsendableMember(t *testing.T) {
+	sender := newTestTransport(t)
+	cases := map[string]*Member{
+		"unencodable": {ID: "n1", Weight: math.NaN()},
+		"oversized":   {ID: strings.Repeat("n", maxPacketBytes)},
+	}
+	for name, m := range cases {
+		t.Run(name, func(t *testing.T) {
+			msg := &GossipMessage{Type: MessagePushPull, From: "n0", Members: []*Member{m}}
+			if err := sender.Send("127.0.0.1:1", msg); err == nil {
+				t.Fatal("Send accepted a member it cannot deliver")
+			}
+		})
 	}
 }
