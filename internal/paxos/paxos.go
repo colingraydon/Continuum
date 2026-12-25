@@ -146,12 +146,12 @@ func replayLog(dir string) (keys map[string]*keyState, lastSeq uint64, replayed 
 		if err != nil {
 			// Damage before the tail is corruption. Replaying only the prefix
 			// would forget the promises and accepts after it, so refuse.
-			r.Close()
+			_ = r.Close()
 			return nil, 0, 0, fmt.Errorf("paxos: replay log: %w", err)
 		}
 		var lr logRecord
 		if err := json.Unmarshal(rec.Payload, &lr); err != nil {
-			r.Close()
+			_ = r.Close()
 			return nil, 0, 0, fmt.Errorf("paxos: decode log record seq %d: %w", rec.Seq, err)
 		}
 		st := lr.State
