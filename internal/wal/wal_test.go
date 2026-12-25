@@ -642,14 +642,14 @@ func TestReadFrame_CorruptLengthDoesNotAllocateIt(t *testing.T) {
 	}
 }
 
-// A payload above the up-front allocation cap still round-trips.
+// A payload above fsutil.ReadN's up-front allocation cap still round-trips.
 func TestReadFrame_LargePayload(t *testing.T) {
 	dir := t.TempDir()
 	w, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	big := bytes.Repeat([]byte("x"), 3*maxPrealloc+7)
+	big := bytes.Repeat([]byte("x"), 3<<20+7)
 	if _, err := w.Append(big); err != nil {
 		t.Fatal(err)
 	}

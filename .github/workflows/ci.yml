@@ -143,6 +143,17 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build Docker image
         run: docker build -t continuum .
+      # Fails on HIGH or CRITICAL vulnerabilities in the image that have a
+      # fix available. Unfixable ones are reported but cannot be acted on
+      # here; the base-image digests and Dependabot pick up fixes when they
+      # land.
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: continuum
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
 
   # Workflow files are configuration GitHub parses on its own, so a syntax error
   # in one does not fail a run - it makes the workflow unreadable, and no job

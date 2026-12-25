@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
@@ -38,7 +39,45 @@ func newMux(h *Handler) http.Handler {
 	mux.HandleFunc("POST /sync/keys", h.GetSyncKeys)
 	mux.HandleFunc("POST /sync/push", h.PushSyncEntries)
 	mux.Handle("GET /metrics", promhttp.Handler())
-	return metricsMiddleware(mux)
+	return metricsMiddleware(h.requirePeer(mux))
+}
+
+// isPeerRequest reports whether req is node-to-node traffic: a replica
+// sub-request (X-Proxied-From), a membership change, gossip, a paxos phase,
+// or anti-entropy sync. Clients use none of these, and every one of them
+// lets the caller change what the cluster stores or who is in it.
+func isPeerRequest(req *http.Request) bool {
+	if req.Header.Get(headerXProxiedFrom) != "" {
+		return true
+	}
+	p := req.URL.Path
+	switch {
+	case p == "/nodes":
+		return req.Method == http.MethodPost
+	case strings.HasPrefix(p, "/nodes/"):
+		return req.Method == http.MethodDelete
+	case p == "/gossip", p == "/sync":
+		return true
+	default:
+		return strings.HasPrefix(p, "/paxos/") || strings.HasPrefix(p, "/sync/")
+	}
+}
+
+// requirePeer refuses node-to-node routes to callers without a verified
+// certificate, when the node is configured to require one. Membership is
+// "holds a certificate from the cluster CA": which node a certificate names
+// is not checked.
+func (h *Handler) requirePeer(next http.Handler) http.Handler {
+	if !h.requirePeerCert {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isPeerRequest(req) && (req.TLS == nil || len(req.TLS.VerifiedChains) == 0) {
+			http.Error(w, "peer certificate required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 func NewServer(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg HandlerConfig, hs *hintstore.HintStore) http.Handler {
