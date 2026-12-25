@@ -2,6 +2,7 @@ package ring
 
 import (
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -956,5 +957,29 @@ func TestWalkRingHealthy_WrapAround(t *testing.T) {
 	}
 	if node == nil {
 		t.Error("expected non-nil node")
+	}
+}
+
+// A node's weight arrives over unauthenticated gossip and sets its vnode
+// count. Unbounded, one datagram claiming weight 1e9 for a new member made
+// every node that heard it try to insert ~1.5e11 vnodes and hang or run out
+// of memory. Weights are capped, and NaN falls back to the default like any
+// other weight that is not positive.
+func TestAddNodeCapsWeight(t *testing.T) {
+	r := NewRing(10)
+	cases := map[string]struct {
+		weight float64
+		want   int
+	}{
+		"huge":     {1e9, 10 * MaxWeight},
+		"over cap": {MaxWeight + 1, 10 * MaxWeight},
+		"at cap":   {MaxWeight, 10 * MaxWeight},
+		"nan":      {math.NaN(), 10},
+	}
+	for name, tc := range cases {
+		r.AddWeightedNode(name, "10.0.0.1:8080", tc.weight)
+		if got := r.vnodeCounts[name]; got != tc.want {
+			t.Errorf("%s: weight %v gave %d vnodes, want %d", name, tc.weight, got, tc.want)
+		}
 	}
 }

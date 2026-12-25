@@ -8,6 +8,8 @@ The API package is the integration point. Handlers are thin. They decode the req
 
 The API also owns two non-trivial behaviors that do not fit cleanly in a single internal package. One is read repair, which requires access to both the ring and the store. The other is data migration, which requires access to gossip, the ring, and the store simultaneously.
 
+Every endpoint that takes a JSON body reads at most `MAX_BODY_BYTES` (8 MiB by default) from a client. Node-to-node bodies (replica sub-writes, the paxos phases, `/sync/keys` and `/sync/push`) get `MAX_INTERNAL_BODY_BYTES` (256 MiB). A larger body gets **413** before it is fully read. A body that is not valid JSON gets 400. See [Operations](operations.md) for both settings.
+
 ## Internal Headers and Endpoints
 
 `X-Proxied-From` is set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly, without fan-out and without buffering hints. Coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes all use it.

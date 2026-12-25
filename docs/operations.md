@@ -22,12 +22,14 @@
 | `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
 | `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join |
-| `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes |
+| `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes. Capped at `16` |
 | `SELF_ZONE` | (none) | Failure-domain label (rack, AZ). Replica placement spreads each key across distinct zones |
 | `SELF_DC` | (none) | Data-center label, the failure domain above `SELF_ZONE`. Drives per-DC placement when `REPLICATION_FACTOR_BY_DC` is set (see [multi-DC](multi-dc.md)) |
 | `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |
+| `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest JSON body a client can send to the key, node, gossip and replicate endpoints. A larger body gets 413, so this also caps a single value's size |
+| `MAX_INTERNAL_BODY_BYTES` | `268435456` (256 MiB) | Largest node-to-node body: replica sub-writes, the paxos phases, and the anti-entropy and migration batches on `/sync/keys` and `/sync/push`. Keep it well above `MAX_BODY_BYTES`, because a replica sub-write wraps the client's value in clocks |
 
 These notes cover specific variables.
 

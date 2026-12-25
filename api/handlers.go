@@ -37,6 +37,7 @@ const (
 	schemeHTTP           = "http://" //NOSONAR
 	errKeyRequired       = "key is required"
 	errInvalidBody       = "invalid request body"
+	errBodyTooLarge      = "request body too large"
 	errFailedWrite       = "failed to write response"
 	errNodeBootstrapping = "node is bootstrapping"
 	errNoNodes           = "no nodes available"
@@ -70,7 +71,26 @@ type HandlerConfig struct {
 	// delivery, migration, scan scatter). The simulation harness injects an
 	// in-memory network with seeded faults here; production leaves it nil.
 	Transport http.RoundTripper
+	// MaxBodyBytes caps the JSON body a client sends to the key endpoints, and
+	// the node, gossip and replicate endpoints. It is also the effective cap
+	// on a value's size. Zero means DefaultMaxBodyBytes.
+	MaxBodyBytes int64
+	// MaxInternalBodyBytes caps node-to-node bodies: replica sub-writes
+	// (X-Proxied-From), the paxos phases, and the anti-entropy and migration
+	// batches on /sync/keys and /sync/push. They wrap a client value in clocks
+	// and ballots, or batch many entries, so they need more room than the
+	// client limit, or a value accepted at the coordinator would be rejected
+	// at every replica. Zero means DefaultMaxInternalBodyBytes.
+	MaxInternalBodyBytes int64
 }
+
+// Default request body limits. A body over its limit is answered with 413
+// before it is fully read, so one request cannot make a node buffer and
+// decode an arbitrarily large payload.
+const (
+	DefaultMaxBodyBytes         int64 = 8 << 20
+	DefaultMaxInternalBodyBytes int64 = 256 << 20
+)
 
 // SyncTreeProvider serves anti-entropy sync state for a vnode from a
 // pre-maintained Merkle tree, letting the sync endpoints skip a full store
@@ -120,26 +140,66 @@ type Handler struct {
 	// ballotCounter is the high-water mark of paxos ballots minted or
 	// observed by this node's coordinator side.
 	ballotCounter atomic.Uint64
+
+	// maxBodyBytes and maxInternalBodyBytes cap request bodies; see
+	// HandlerConfig.
+	maxBodyBytes         int64
+	maxInternalBodyBytes int64
 }
 
 func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg HandlerConfig, hs *hintstore.HintStore) *Handler {
 	return &Handler{
-		ring:              r,
-		aggregator:        stats.NewAggregator(r, ml),
-		memberList:        ml,
-		store:             s,
-		hintStore:         hs,
-		selfID:            cfg.SelfID,
-		selfDC:            cfg.SelfDC,
-		replicationFactor: cfg.ReplicationFactor,
-		writeQuorum:       cfg.WriteQuorum,
-		readQuorum:        cfg.ReadQuorum,
-		startTime:         time.Now(),
-		replicaClient:     &http.Client{Timeout: cfg.ReplicaTimeout, Transport: cfg.Transport},
-		crossDCClient:     &http.Client{Timeout: crossDCTimeout(cfg), Transport: cfg.Transport},
-		casClient:         &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: cfg.Transport},
-		acceptor:          paxos.NewAcceptor(),
+		ring:                 r,
+		aggregator:           stats.NewAggregator(r, ml),
+		memberList:           ml,
+		store:                s,
+		hintStore:            hs,
+		selfID:               cfg.SelfID,
+		selfDC:               cfg.SelfDC,
+		replicationFactor:    cfg.ReplicationFactor,
+		writeQuorum:          cfg.WriteQuorum,
+		readQuorum:           cfg.ReadQuorum,
+		startTime:            time.Now(),
+		replicaClient:        &http.Client{Timeout: cfg.ReplicaTimeout, Transport: cfg.Transport},
+		crossDCClient:        &http.Client{Timeout: crossDCTimeout(cfg), Transport: cfg.Transport},
+		casClient:            &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: cfg.Transport},
+		acceptor:             paxos.NewAcceptor(),
+		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
+		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
 	}
+}
+
+func orDefault(n, dflt int64) int64 {
+	if n > 0 {
+		return n
+	}
+	return dflt
+}
+
+// keyBodyLimit picks the body limit for a key write. A replica sub-write
+// carries the client's value plus clocks, so it gets the internal limit.
+func (h *Handler) keyBodyLimit(req *http.Request) int64 {
+	if req.Header.Get(headerXProxiedFrom) != "" {
+		return h.maxInternalBodyBytes
+	}
+	return h.maxBodyBytes
+}
+
+// decodeBody decodes req's JSON body into v, reading at most limit bytes. On
+// failure it writes the response itself, 413 for a body over the limit and
+// 400 for anything else, and returns false.
+func decodeBody(w http.ResponseWriter, req *http.Request, limit int64, v any) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, req.Body, limit)).Decode(v)
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, errBodyTooLarge, http.StatusRequestEntityTooLarge)
+		return false
+	}
+	http.Error(w, errInvalidBody, http.StatusBadRequest)
+	return false
 }
 
 // crossDCTimeout resolves the WAN replica budget, defaulting to the same-DC one
@@ -776,8 +836,7 @@ func (h *Handler) repairReplicas(key string, survivors []SiblingResponse, stale 
 
 func (h *Handler) AddNode(w http.ResponseWriter, req *http.Request) {
 	var body AddNodeRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.maxBodyBytes, &body) {
 		return
 	}
 	if body.ID == "" || body.Address == "" {
@@ -1111,8 +1170,7 @@ func (h *Handler) PutKey(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var body PutKeyRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.keyBodyLimit(req), &body) {
 		return
 	}
 	if body.Value == "" {
@@ -1297,8 +1355,7 @@ func (h *Handler) DeleteKey(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var body DeleteKeyRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.keyBodyLimit(req), &body) {
 		return
 	}
 
@@ -1407,8 +1464,7 @@ func (h *Handler) GetStats(w http.ResponseWriter, req *http.Request) {
 
 func (h *Handler) GetReplicationNodes(w http.ResponseWriter, req *http.Request) {
 	var body ReplicateRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.maxBodyBytes, &body) {
 		return
 	}
 	if body.Key == "" {
@@ -1459,8 +1515,7 @@ func (h *Handler) Health(w http.ResponseWriter, req *http.Request) {
 
 func (h *Handler) Gossip(w http.ResponseWriter, req *http.Request) {
 	var body GossipRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.maxBodyBytes, &body) {
 		return
 	}
 	h.memberList.Merge(body.Members)
@@ -1567,8 +1622,7 @@ func writeBucketKeys(w http.ResponseWriter, keys []string) {
 // reuse its existing serialization path.
 func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 	var body SyncKeysResponse
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.maxInternalBodyBytes, &body) {
 		return
 	}
 	for key, sibs := range body.Entries {
@@ -1656,8 +1710,7 @@ func writeSyncState(w http.ResponseWriter, root uint32, buckets []uint32) {
 // divergent bucket so the caller can apply repairs via the normal write path.
 func (h *Handler) GetSyncKeys(w http.ResponseWriter, req *http.Request) {
 	var body SyncKeysRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		http.Error(w, errInvalidBody, http.StatusBadRequest)
+	if !decodeBody(w, req, h.maxInternalBodyBytes, &body) {
 		return
 	}
 	entries := make(map[string][]SyncSibling, len(body.Keys))
