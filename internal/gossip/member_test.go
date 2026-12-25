@@ -583,3 +583,17 @@ func TestMarkDead_AliveWithOnChange(t *testing.T) {
 		t.Error("onChange should be called when marking alive node dead")
 	}
 }
+
+// Merge is also reached from the HTTP POST /gossip handler with decoded
+// request JSON, not only from handleMessage, so it must skip invalid members
+// itself.
+func TestMergeSkipsInvalidMembers(t *testing.T) {
+	ml := newTestMemberList()
+	ml.Merge([]*Member{nil, {ID: ""}, {ID: "n1", Address: "10.0.0.1:8080", Heartbeat: 1}})
+	if _, ok := ml.Get("n1"); !ok {
+		t.Fatal("valid member alongside invalid ones was not merged")
+	}
+	if _, ok := ml.Get(""); ok {
+		t.Fatal("member with an empty ID was merged")
+	}
+}
