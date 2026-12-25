@@ -106,12 +106,17 @@ func (w *Writer) Finish() error {
 }
 
 // flushBlock writes the buffered block as payload | type:1 | crc32:4. The
-// payload is s2-compressed unless compression is disabled or does not shrink
+// payload is compressed unless compression is disabled or does not shrink
 // this block, in which case it is stored raw.
+//
+// The encoder emits Snappy-compatible output. The S2-only encoders are
+// deprecated in favor of minlz, but s2.Decode reads both forms, so tables
+// written by either encoder stay readable and the on-disk format is
+// unchanged. On store blocks the two compress to the same size.
 func (w *Writer) flushBlock() error {
 	body, typ := w.block, blockTypeRaw
 	if !w.opts.DisableCompression {
-		w.cbuf = s2.Encode(w.cbuf[:0], w.block)
+		w.cbuf = s2.EncodeSnappy(w.cbuf[:0], w.block)
 		if len(w.cbuf) < len(w.block) {
 			body, typ = w.cbuf, blockTypeS2
 		}
