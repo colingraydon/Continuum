@@ -4,14 +4,15 @@
 
 ## Why
 
-Today every layer holds state in memory only. A graceful single-node restart survives, because successors and anti-entropy refill the node. But a whole-cluster restart loses every key. The goal is to make the store crash-durable and the cluster cold-startable.
+Before this work every layer held state in memory only. A graceful single-node restart survived, because successors and anti-entropy refilled the node, but a whole-cluster restart lost every key. The goal was to make the store crash-durable and the cluster cold-startable.
 
 ## What persists, what's derived
 
 | Layer | Persists? | Why |
 | ----- | --------- | --- |
 | `internal/store` | Yes | Authoritative KV data. Vector clocks live inside `Sibling.Version`, so they ride along with entries. `tombstoneAges` persists too, because restart must not reset TTL. |
-| `internal/hintstore` | Yes (v2) | Currently lost on crash. Anti-entropy backstops it for keys that achieved quorum elsewhere. Deferred to a follow-up PR. |
+| `internal/hintstore` | Yes | Buffered hints persist to an append-only log in `DATA_DIR/hints` and replay at startup, so a coordinator restart no longer drops them. See [Hinted Handoff](hinted-handoff.md). |
+| `internal/paxos` | Yes | Acceptor promises and accepts persist to an append-only log in `DATA_DIR/paxos`, fsynced before the acceptor replies. A promise a crash could revoke would let two majorities accept conflicting values. |
 | `internal/gossip` | No | MemberList reconstructs by gossiping with seed nodes. |
 | `internal/ring` | No | Derived from gossip membership + config. |
 | `internal/antientropy` | Yes (snapshot) | Merkle trees snapshot to `merkle.json` at clean shutdown and restore at startup when the WAL sequence matches. Otherwise `rebuild()` repopulates them from `store.KeyHashes()`. |
@@ -24,15 +25,19 @@ DATA_DIR/
   incarnation                gossip epoch (decimal uint64); advanced each restart
   merkle.json                Merkle tree snapshot from the last clean shutdown,
                              stamped with the WAL sequence it covers
-  tables/NNNNNNNN.sst        immutable SSTable covering WAL sequences ≤ NNNNNNNN
-  tables/NNNNNNNN.sst.tmp    in-flight flush; cleaned up at startup
+  tables/MANIFEST            the live table set, newest first, plus the highest
+                             WAL sequence they cover and the next file number
+  tables/NNNNNNNN.sst        immutable SSTable, named by a monotonic file number
+  tables/NNNNNNNN.sst.tmp    in-flight flush or compaction; cleaned up at startup
   wal/NNNNNNNN.wal           segment starting at sequence NNNNNNNN
+  hints/NNNNNNNN.wal         hint log segments (same framing as the store WAL)
+  paxos/NNNNNNNN.wal         paxos acceptor log segments
 
   snap/NNNNNNNN.snap         legacy v1 snapshot; migrated to an SSTable on
                              first startup, then removed
 ```
 
-The WAL is segmented and rotates at 64 MB. Each new segment's directory is fsynced before the segment takes its first record, so a power loss cannot drop a segment whose records were already acknowledged. When the memtable exceeds `MEMTABLE_MAX_BYTES` (default 16 MiB), the store flushes it to a new SSTable and deletes the segments that the flush fully covers. Tables are named by the WAL sequence they cover, so the set of live tables is derivable from a directory listing. There is no manifest file until compaction requires one, because compaction must atomically swap N tables for one. The table rename is atomic and sibling-set merging is idempotent, so a crash anywhere in the flush sequence is safe. Either the WAL still covers the data, or the table and WAL briefly overlap and replay re-merges harmlessly.
+The WAL is segmented and rotates at 64 MB. Each new segment's directory is fsynced before the segment takes its first record, so a power loss cannot drop a segment whose records were already acknowledged. When the memtable exceeds `MEMTABLE_MAX_BYTES` (default 16 MiB), the store flushes it to a new SSTable and deletes the segments that the flush fully covers. The `MANIFEST` is the source of truth for which tables are live. Flush and compaction both rewrite it atomically (temp file, fsync, rename, fsync the directory), because compaction must swap N tables for one in a single step. A table file the manifest does not list, such as one left by a crashed compaction, is removed at startup. A directory from before the manifest existed is migrated on first open. The table rename is atomic and sibling-set merging is idempotent, so a crash anywhere in the flush sequence is safe. Either the WAL still covers the data, or the table and WAL briefly overlap and replay re-merges harmlessly.
 
 ## WAL record format
 
@@ -206,25 +211,25 @@ Ring topology shifted while down:
 
 ### Deferred
 
-- Group commit. v1 does a per-write fsync. Add a `wal_fsync_seconds` histogram so the next PR has a baseline.
-- Hint store persistence. AE backstops it for quorum-acked writes. Document the gap.
-- Sharded store. A single mutex works for the current benchmark. Sharding is a separate PR, because it touches every store call site.
-- Periodic / threshold-based snapshots. Shutdown-only in v1. ~~WAL grows unbounded until the next restart.~~ Done in v2: memtable flushes to SSTables on a size threshold.
-- Bounded write queue / backpressure. It doesn't exist today, so this is not regressing.
-- Parallel replay. Unlocked by the sharded-store PR.
+The v1 plan deferred these. Their status now:
 
-## Scale considerations (for future PRs, not v1)
+- Group commit. Done: concurrent writers share one batched fsync (see the fsync ceiling below).
+- Hint store persistence. Done: hints have their own append-only log, replayed at startup.
+- Periodic snapshots. Replaced: the memtable flushes to an SSTable on a size threshold, so the WAL no longer grows until the next restart.
+- Sharded store. Still open. One store mutex serializes the in-memory merge.
+- Bounded write queue / backpressure. Still open.
+- Parallel replay. Still open, and it depends on the sharded store.
+
+## Scale considerations
 
 This is a quick reference of what bites as the cluster grows, roughly in order:
 
 - fsync ceiling: ~500-1k writes/sec/node with a per-write fsync. Done: the `Put`/`Delete` hot path now appends under `s.mu`, releases, then batches the fsync via `wal.SyncUpTo` (group commit), so concurrent writers collapse into one flush. This trades a small visibility-before-durability window (the write is acknowledged only after its batched fsync) for far fewer syscalls. `wal.FsyncCount` exposes the batching ratio.
-- Single store lock: a single `map[string]Entry` under one `RWMutex` still serializes the in-memory merge. The sharded-store PR splits it into 256 shards.
+- Single store lock: one `RWMutex` over the memtable still serializes the in-memory merge. Splitting the store into shards (256 by key hash) would remove that, and would also allow parallel WAL replay.
 - Vector clock bloat: every node that ever wrote a key leaves an entry in its clock forever. At 100-node clusters with hot keys, that is real GB of clock overhead. Dotted version vectors (Riak) or timestamp-bounded pruning fix it.
-- Map sharding: a single `map[string]Entry` under one RWMutex tops out around a few hundred-k QPS. The fix is 256 shards by hash, which also unlocks parallel snapshot iteration and parallel WAL replay.
-- Snapshot copy-under-lock: this works fine at 100k keys but freezes writes for seconds at 100M keys. Sharding solves it, because the snapshot iterates shards one at a time under per-shard locks.
-- WAL replay time: it grows unbounded between snapshots. A periodic snapshot trigger is the lever.
+- WAL replay time: bounded by the memtable size, because a flush deletes the WAL segments it covers. A larger `MEMTABLE_MAX_BYTES` buys fewer flushes at the cost of a longer replay.
 - Anti-entropy bucket depth: 16 buckets/vnode is too coarse at high key counts. Cassandra uses depth-15. It is an easy parameter to expose.
-- WAL+snapshot IO contention: token-bucket throttle the snapshot writer so it doesn't steal IOPS from the WAL fsync.
+- Flush and compaction IO contention: a token-bucket throttle on table writes would keep them from stealing IOPS from the WAL fsync.
 - Bootstrap of a new node: sequential vnode fetch takes hours at 100 GB/node. Parallelize across vnodes and source nodes.
 - Backpressure: put a bounded write queue in front of the WAL appender, and return 503 instead of OOMing when fsync stalls.
 

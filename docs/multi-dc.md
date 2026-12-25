@@ -96,7 +96,7 @@ gracefully to an empty DC.
 
 ## What is shipped vs. what is planned
 
-PRs 1–3 ship now. They add the `DC` field, `SELF_DC`, gossip propagation and
+All five PRs have shipped. PRs 1–3 add the `DC` field, `SELF_DC`, gossip propagation and
 `/stats.dc`. They make `REPLICATION_FACTOR_BY_DC` drive placement: per-DC
 replica targets, zone spreading scoped inside each DC, and sloppy-quorum
 substitutes confined to the failed owner's DC. They also add the
