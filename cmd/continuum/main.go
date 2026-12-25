@@ -47,13 +47,15 @@ type config struct {
 	crossDCReplicaTimeout time.Duration
 	// crossDCSyncEvery paces cross-DC anti-entropy: remote replicas are synced
 	// every nth round.
-	crossDCSyncEvery int
-	selfWeight       float64
-	selfZone         string
-	selfDC           string
-	dataDir          string
-	memtableMaxBytes int64
-	blockCacheBytes  int64
+	crossDCSyncEvery     int
+	selfWeight           float64
+	selfZone             string
+	selfDC               string
+	dataDir              string
+	memtableMaxBytes     int64
+	blockCacheBytes      int64
+	maxBodyBytes         int64
+	maxInternalBodyBytes int64
 }
 
 func getEnvInt(key string, dflt int) int {
@@ -218,6 +220,31 @@ func loadConfig() config {
 		dataDir:               getEnvString("DATA_DIR", ""),
 		memtableMaxBytes:      int64(getEnvPositiveInt("MEMTABLE_MAX_BYTES", 16<<20)),
 		blockCacheBytes:       int64(getEnvInt("BLOCK_CACHE_BYTES", 16<<20)), // <= 0 disables the cache
+		maxBodyBytes:          int64(getEnvPositiveInt("MAX_BODY_BYTES", int(api.DefaultMaxBodyBytes))),
+		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
+	}
+}
+
+// HTTP server timeouts. Without them a client that opens a connection and
+// sends headers or a body slowly holds a goroutine and a socket open
+// indefinitely. ReadTimeout and WriteTimeout bound a whole request, so they
+// sit well above the slowest legitimate one: a sync push near
+// MAX_INTERNAL_BODY_BYTES, or a coordinator waiting out its replica timeouts.
+const (
+	httpReadHeaderTimeout = 10 * time.Second
+	httpReadTimeout       = 2 * time.Minute
+	httpWriteTimeout      = 2 * time.Minute
+	httpIdleTimeout       = 2 * time.Minute
+)
+
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout,
+		IdleTimeout:       httpIdleTimeout,
 	}
 }
 
@@ -511,6 +538,8 @@ func main() {
 		ReadQuorum:            cfg.readQuorum,
 		ReplicaTimeout:        cfg.replicaTimeout,
 		CrossDCReplicaTimeout: cfg.crossDCReplicaTimeout,
+		MaxBodyBytes:          cfg.maxBodyBytes,
+		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
 	}, hs)
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.
@@ -562,7 +591,7 @@ func main() {
 	}
 
 	mux := api.BuildMux(h)
-	srv := &http.Server{Addr: ":" + bindPort, Handler: mux}
+	srv := newHTTPServer(":"+bindPort, mux)
 
 	go func() {
 		log.Printf("starting server on :%s (gossip on :%s) as %s", bindPort, cfg.gossipPort, cfg.selfID)
