@@ -365,3 +365,63 @@ func overwriteAt(t *testing.T, path string, off int64, data []byte) {
 		t.Fatalf("overwrite: %v", err)
 	}
 }
+
+// Compaction must actually shrink the log. While the log fit in one segment,
+// TruncateThrough could not drop it (it never removes the open segment), so
+// each restart appended another copy of every live key and replayed all the
+// earlier copies, until the segment finally rotated at 64 MiB.
+func TestCompactionShrinksSingleSegmentLog(t *testing.T) {
+	dir := t.TempDir()
+	a, err := OpenAcceptor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(1); i <= 30; i++ {
+		if _, err := a.Prepare(fmt.Sprintf("k%d", i%3), b(i, "n1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Close()
+
+	var sizes []int64
+	for range 4 {
+		a, err := OpenAcceptor(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+		sizes = append(sizes, logBytes(t, dir))
+	}
+	for i := 1; i < len(sizes); i++ {
+		if sizes[i] > sizes[0] {
+			t.Fatalf("log grows across restarts: %v bytes", sizes)
+		}
+	}
+	if p, err := openAndPrepare(t, dir, "k1", b(1, "n0")); err != nil || p.OK {
+		t.Fatalf("compaction lost the promise gate: %+v err=%v", p, err)
+	}
+}
+
+func logBytes(t *testing.T, dir string) int64 {
+	t.Helper()
+	segs, _ := filepath.Glob(filepath.Join(dir, "*.wal"))
+	var n int64
+	for _, s := range segs {
+		fi, err := os.Stat(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += fi.Size()
+	}
+	return n
+}
+
+func openAndPrepare(t *testing.T, dir, key string, bal Ballot) (Promise, error) {
+	t.Helper()
+	a, err := OpenAcceptor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	return a.Prepare(key, bal)
+}
