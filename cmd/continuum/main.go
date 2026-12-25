@@ -173,9 +173,10 @@ func loadConfig() config {
 		log.Fatal(err)
 	}
 	tlsFiles := tlsconf.Files{
-		Cert: getEnvString("TLS_CERT_FILE", ""),
-		Key:  getEnvString("TLS_KEY_FILE", ""),
-		CA:   getEnvString("TLS_CA_FILE", ""),
+		Cert:        getEnvString("TLS_CERT_FILE", ""),
+		Key:         getEnvString("TLS_KEY_FILE", ""),
+		CA:          getEnvString("TLS_CA_FILE", ""),
+		RequirePeer: requirePeerCert(getEnvString("TLS_REQUIRE_PEER_CERT", "")),
 	}
 	if err := tlsFiles.Validate(); err != nil {
 		log.Fatal(err)
@@ -262,6 +263,20 @@ func newHTTPServer(addr string, h http.Handler, tlsCfg *tls.Config) *http.Server
 		WriteTimeout:      httpWriteTimeout,
 		IdleTimeout:       httpIdleTimeout,
 	}
+}
+
+// requirePeerCert parses TLS_REQUIRE_PEER_CERT. Empty and "false" leave it
+// off and "true" turns it on. Anything else is fatal, so a typo cannot leave
+// a cluster open while its operator believes it is locked down.
+func requirePeerCert(v string) bool {
+	switch v {
+	case "", "false":
+		return false
+	case "true":
+		return true
+	}
+	log.Fatalf("TLS_REQUIRE_PEER_CERT: want true or false, got %q", v)
+	return false
 }
 
 // serve runs srv until it is shut down, over TLS when srv has a TLS config.
@@ -588,6 +603,7 @@ func main() {
 		MaxBodyBytes:          cfg.maxBodyBytes,
 		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
 		TLS:                   clientTLS,
+		RequirePeerCert:       cfg.tls.RequirePeer,
 	}, hs)
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.
