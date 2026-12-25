@@ -936,3 +936,43 @@ func TestSyncUpTo_FsyncErrorSurfaces(t *testing.T) {
 		t.Fatalf("FsyncCount = %d, want 1 (the failed attempt is still counted)", got)
 	}
 }
+
+// Rotate lets a single-segment log be truncated: after it, every record
+// written so far sits in a closed segment that TruncateThrough can drop.
+func TestRotate_LetsTruncateDropASingleSegment(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	last, _ := w.Append([]byte("old"))
+	if err := w.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Rotate(); err != nil { // empty segment: no-op
+		t.Fatal(err)
+	}
+	if _, err := w.Append([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.TruncateThrough(last); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := NewReader(dir)
+	defer r.Close()
+	if got := readPayloads(t, r); len(got) != 1 || got[0] != "new" {
+		t.Fatalf("after rotate and truncate, log holds %v, want [new]", got)
+	}
+}
+
+func TestRotate_AfterClose(t *testing.T) {
+	w, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := w.Rotate(); err == nil {
+		t.Fatal("Rotate on a closed writer succeeded")
+	}
+}

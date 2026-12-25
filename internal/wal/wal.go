@@ -300,6 +300,22 @@ func (w *Writer) TruncateThrough(snapshotSeq uint64) error {
 	return nil
 }
 
+// Rotate closes the current segment and starts a new one, so a following
+// TruncateThrough can drop everything written so far. Without it a log that
+// fits in one segment can never be truncated, because TruncateThrough always
+// keeps the open segment. Rotating an empty segment is a no-op.
+func (w *Writer) Rotate() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return errors.New("wal: writer closed")
+	}
+	if w.segmentSize == 0 {
+		return nil
+	}
+	return w.rotateLocked(w.nextSeq)
+}
+
 func (w *Writer) rotateLocked(startSeq uint64) error {
 	if w.f != nil {
 		if err := w.f.Sync(); err != nil {
