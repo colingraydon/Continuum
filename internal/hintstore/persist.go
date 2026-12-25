@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/colingraydon/continuum/internal/fsutil"
 	"github.com/colingraydon/continuum/internal/wal"
 )
 
@@ -378,13 +379,14 @@ func decodeRemove(body []byte) (string, []uint64, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("remove count: %w", err)
 	}
-	seqs := make([]uint64, n)
-	for i := range seqs {
+	// Append rather than preallocate n: the count is unverified.
+	var seqs []uint64
+	for i := uint32(0); i < n; i++ {
 		s, err := readUint64(r)
 		if err != nil {
 			return "", nil, fmt.Errorf("remove seq %d: %w", i, err)
 		}
-		seqs[i] = s
+		seqs = append(seqs, s)
 	}
 	return nodeID, seqs, nil
 }
@@ -486,8 +488,8 @@ func readString16(r io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	buf, err := fsutil.ReadN(r, uint64(n))
+	if err != nil {
 		return "", err
 	}
 	return string(buf), nil
@@ -498,8 +500,8 @@ func readString32(r io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	buf, err := fsutil.ReadN(r, uint64(n))
+	if err != nil {
 		return "", err
 	}
 	return string(buf), nil

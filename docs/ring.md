@@ -36,7 +36,7 @@ The `Ceiling()` operation on the RBT is O(log n), where n is the total vnode cou
 
 A node with weight W receives `round(REPLICAS * W)` vnodes, minimum 1.
 
-A node with `SELF_WEIGHT=2.0` gets twice as many vnodes as a default node and handles roughly twice the key space. A node with `SELF_WEIGHT=0.5` gets half. This allows heterogeneous hardware, because a node with more memory or compute can absorb proportionally more load.
+A node with `SELF_WEIGHT=2.0` gets twice as many vnodes as a default node and handles roughly twice the key space. A node with `SELF_WEIGHT=0.5` gets half. This allows heterogeneous hardware, because a node with more memory or compute can absorb proportionally more load. Weights are capped at 16. Each node's weight reaches every other node over unauthenticated gossip, so without a cap one datagram claiming an enormous weight would make every node try to build billions of vnodes.
 
 ### Replication Node Walk
 
