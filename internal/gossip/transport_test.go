@@ -203,27 +203,42 @@ func bigMemberList(n int) []*Member {
 // A member list too large for one datagram must still reach the peer.
 // Before chunking, Send refused it outright, so once a cluster outgrew one
 // packet no node could gossip at all and membership stopped converging.
+//
+// UDP may drop some of a burst (a loaded CI runner's receive buffer
+// overflows), so like gossip itself the test resends each round until every
+// member has arrived. Send must succeed every time.
 func TestTransportChunksLargeMemberList(t *testing.T) {
 	receiver := newTestTransport(t)
 	receiver.Start()
-	port := receiver.conn.LocalAddr().(*net.UDPAddr).Port
+	addr := fmt.Sprintf("127.0.0.1:%d", receiver.conn.LocalAddr().(*net.UDPAddr).Port)
 	sender := newTestTransport(t)
 
 	members := bigMemberList(500)
 	msg := &GossipMessage{Type: MessagePushPull, From: members[0].ID, Members: members}
-	if err := sender.Send(fmt.Sprintf("127.0.0.1:%d", port), msg); err != nil {
-		t.Fatalf("send %d members: %v", len(members), err)
-	}
-
 	seen := make(map[string]bool)
+	deadline := time.After(10 * time.Second)
 	for len(seen) < len(members) {
+		if err := sender.Send(addr, msg); err != nil {
+			t.Fatalf("send %d members: %v", len(members), err)
+		}
+		drainMembers(t, receiver, seen, 200*time.Millisecond, deadline)
+	}
+}
+
+// drainMembers records members arriving at r until it has been quiet for
+// quiet, failing the test if deadline fires first.
+func drainMembers(t *testing.T, r *Transport, seen map[string]bool, quiet time.Duration, deadline <-chan time.Time) {
+	t.Helper()
+	for {
 		select {
-		case got := <-receiver.Incoming():
+		case got := <-r.Incoming():
 			for _, m := range got.Members {
 				seen[m.ID] = true
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("received %d of %d members", len(seen), len(members))
+		case <-time.After(quiet):
+			return
+		case <-deadline:
+			t.Fatalf("received %d members before the deadline", len(seen))
 		}
 	}
 }
