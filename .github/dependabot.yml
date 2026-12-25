@@ -8,6 +8,18 @@ updates:
       go-dependencies:
         patterns: ["*"]
 
+  # Base images in the Dockerfile are pinned by digest; this bumps tag and
+  # digest together. docker-compose covers the Prometheus/Grafana dev stack.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -84,6 +84,22 @@ make docker-run
 
 In Grafana, add `http://prometheus:9090` as a Prometheus data source.
 
+## Container image
+
+The image is built in two stages. Go compiles a static binary (`CGO_ENABLED=0`)
+in a builder stage, and the runtime stage is distroless `static-debian13:nonroot`.
+That runtime holds the binary, CA certificates and an unprivileged `nonroot`
+user (uid 65532), and nothing else. There is no shell or package manager, so
+`docker exec ... sh` does not work. Use the HTTP API, `/stats` and `/metrics`
+to inspect a node.
+
+- Both base images are pinned by digest. Dependabot bumps each tag and digest
+  together, and CI scans the built image with Trivy, failing on HIGH or
+  CRITICAL vulnerabilities that have a fix.
+- The process runs as uid 65532, so a `DATA_DIR` volume must be writable by
+  that user.
+- The image exposes 8080 (HTTP) and 8081/udp (gossip).
+
 ## Makefile Targets
 
 | Target | Description |
