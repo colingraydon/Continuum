@@ -2,6 +2,7 @@ package gossip
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"testing"
@@ -519,5 +520,28 @@ func TestGossipHost_WithPort(t *testing.T) {
 	got := gossipHost("10.0.0.1:8080")
 	if got != "10.0.0.1" {
 		t.Errorf("expected 10.0.0.1, got %s", got)
+	}
+}
+
+// Gossip is unauthenticated UDP, so a datagram's members are whatever its
+// sender wrote. A JSON null member used to reach Merge as a nil pointer and
+// panic the receive goroutine, crashing the node from a single packet. A
+// member with no ID would be added to the ring under the empty ID. Both must
+// be dropped while the rest of the datagram still merges.
+func TestHandleMessageDropsInvalidMembers(t *testing.T) {
+	ml := NewMemberList("self", "127.0.0.1:8080", func(*Member, MemberStatus) {})
+	g := &Gossiper{memberList: ml}
+	var msg GossipMessage
+	if err := json.Unmarshal([]byte(`{"type":0,"from":"n1","members":[null,{"ID":""},{"ID":"n1","Address":"10.0.0.1:8080","Heartbeat":1,"Status":0}]}`), &msg); err != nil {
+		t.Fatal(err)
+	}
+
+	g.handleMessage(&msg)
+
+	if _, ok := ml.Get("n1"); !ok {
+		t.Fatal("valid member in the same datagram was not merged")
+	}
+	if _, ok := ml.Get(""); ok {
+		t.Fatal("member with an empty ID was merged")
 	}
 }

@@ -119,11 +119,26 @@ func (g *Gossiper) receiveLoop(ctx context.Context) {
 func (g *Gossiper) handleMessage(msg *GossipMessage) {
 	switch msg.Type {
 	case MessagePushPull:
+		msg.Members = validMembers(msg.Members)
 		g.memberList.Merge(msg.Members)
 		if msg.WantReply {
 			g.replyTo(msg)
 		}
 	}
+}
+
+// validMembers drops the entries a datagram must not carry: a JSON null,
+// which decodes to a nil pointer that Merge would dereference, and a member
+// with no ID, which would join the ring under the empty ID. Gossip is
+// unauthenticated, so the datagram holds whatever its sender wrote.
+func validMembers(members []*Member) []*Member {
+	out := members[:0]
+	for _, m := range members {
+		if m != nil && m.ID != "" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // replyTo answers a WantReply message (a bootstrap) by pushing our full member
