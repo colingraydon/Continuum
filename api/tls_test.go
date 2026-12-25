@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,5 +73,68 @@ func TestReplicaWriteOverTLS(t *testing.T) {
 	}
 	if !gotTLS.Load() {
 		t.Fatal("replica sub-write did not arrive over TLS")
+	}
+}
+
+func TestIsPeerRequest(t *testing.T) {
+	cases := []struct {
+		method, path string
+		proxied      bool
+		want         bool
+	}{
+		{http.MethodPost, "/nodes", false, true},
+		{http.MethodGet, "/nodes", false, false},
+		{http.MethodDelete, "/nodes/n1", false, true},
+		{http.MethodPost, "/gossip", false, true},
+		{http.MethodPost, "/paxos/prepare", false, true},
+		{http.MethodGet, "/sync", false, true},
+		{http.MethodPost, "/sync/push", false, true},
+		{http.MethodPut, "/keys/k", false, false},
+		{http.MethodPut, "/keys/k", true, true},
+		{http.MethodGet, "/keys", true, true},
+		{http.MethodGet, "/keys", false, false},
+		{http.MethodPost, "/replicate", false, false},
+		{http.MethodGet, "/health", false, false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.proxied {
+			req.Header.Set(headerXProxiedFrom, "peer")
+		}
+		if got := isPeerRequest(req); got != tc.want {
+			t.Errorf("%s %s proxied=%v: isPeerRequest = %v, want %v", tc.method, tc.path, tc.proxied, got, tc.want)
+		}
+	}
+}
+
+// With RequirePeerCert, node-to-node routes need a verified certificate and
+// client routes do not. Without it, nothing is gated.
+func TestRequirePeerCert(t *testing.T) {
+	gated := func(require bool) http.Handler {
+		h := newTestHandler(t)
+		h.requirePeerCert = require
+		return BuildMux(h)
+	}
+	status := func(mux http.Handler, method, path string, verified bool) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		if verified {
+			req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w.Code
+	}
+	on := gated(true)
+	if code := status(on, http.MethodPost, "/gossip", false); code != http.StatusForbidden {
+		t.Errorf("gossip without a peer cert: %d, want 403", code)
+	}
+	if code := status(on, http.MethodPost, "/gossip", true); code == http.StatusForbidden {
+		t.Error("gossip with a verified peer cert was refused")
+	}
+	if code := status(on, http.MethodGet, "/health", false); code != http.StatusOK {
+		t.Errorf("health without a cert: %d, want 200", code)
+	}
+	if code := status(gated(false), http.MethodPost, "/gossip", false); code == http.StatusForbidden {
+		t.Error("gossip refused with RequirePeerCert off")
 	}
 }

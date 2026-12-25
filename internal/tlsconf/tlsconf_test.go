@@ -66,3 +66,31 @@ func TestLoadErrors(t *testing.T) {
 		t.Error("Client() accepted a CA file with no certificates")
 	}
 }
+
+// RequirePeer needs a CA, asks callers for a certificate without demanding
+// one at the handshake, and the client side presents the node's own.
+func TestRequirePeer(t *testing.T) {
+	if err := (Files{Cert: "c", Key: "k", RequirePeer: true}).Validate(); err == nil {
+		t.Error("RequirePeer without a CA validated")
+	}
+	pki := harness.NewPKI(t)
+	cert, key := pki.Issue(t, "node1", "127.0.0.1")
+	f := Files{Cert: cert, Key: key, CA: pki.CAFile, RequirePeer: true}
+	if err := f.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := f.Server()
+	if err != nil || srv.ClientAuth != tls.VerifyClientCertIfGiven || srv.ClientCAs == nil {
+		t.Fatalf("Server() = ClientAuth %v ClientCAs %v err %v", srv.ClientAuth, srv.ClientCAs, err)
+	}
+	cli, err := f.Client()
+	if err != nil || len(cli.Certificates) != 1 {
+		t.Fatalf("Client() presents %d certificates, err %v", len(cli.Certificates), err)
+	}
+	if _, err := (Files{Cert: cert, Key: key, CA: cert + ".absent", RequirePeer: true}).Server(); err == nil {
+		t.Error("Server() with RequirePeer accepted a missing CA")
+	}
+	if _, err := (Files{Cert: cert, Key: pki.CAFile}).Client(); err == nil {
+		t.Error("Client() accepted a mismatched key")
+	}
+}

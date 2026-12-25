@@ -359,3 +359,11 @@ func TestNewHTTPServerCarriesTLS(t *testing.T) {
 		t.Fatal("TLS config not set on the server")
 	}
 }
+
+func TestRequirePeerCertParse(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "false": false, "true": true} {
+		if got := requirePeerCert(v); got != want {
+			t.Errorf("requirePeerCert(%q) = %v, want %v", v, got, want)
+		}
+	}
+}

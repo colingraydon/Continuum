@@ -28,6 +28,7 @@
 | `TLS_CERT_FILE` | (none) | PEM certificate this node serves HTTPS with and presents to peers. Set with `TLS_KEY_FILE`; see [Security](security.md#transport-security) |
 | `TLS_KEY_FILE` | (none) | PEM private key for `TLS_CERT_FILE` |
 | `TLS_CA_FILE` | (none) | PEM CA bundle that peers' certificates are checked against. Empty uses the system roots |
+| `TLS_REQUIRE_PEER_CERT` | `false` | `true` makes node-to-node routes (replica sub-requests, `/nodes` changes, gossip, paxos, sync) require a certificate from `TLS_CA_FILE`. See [Security](security.md#peer-certificates) |
 | `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |

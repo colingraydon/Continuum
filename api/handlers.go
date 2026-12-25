@@ -70,6 +70,10 @@ type HandlerConfig struct {
 	// this configuration. It must match the cluster: either every node serves
 	// TLS or none does. Nil keeps plaintext HTTP. See internal/tlsconf.
 	TLS *tls.Config
+	// RequirePeerCert refuses the node-to-node routes (see isPeerRequest)
+	// to callers that did not present a certificate the server verified.
+	// The server's TLS config must request client certificates.
+	RequirePeerCert bool
 	// MaxBodyBytes caps the JSON body a client sends to the key endpoints, and
 	// the node, gossip and replicate endpoints. It is also the effective cap
 	// on a value's size. Zero means DefaultMaxBodyBytes.
@@ -142,6 +146,8 @@ type Handler struct {
 
 	// scheme is "https" when node-to-node requests use TLS, else "http".
 	scheme string
+	// requirePeerCert gates the node-to-node routes; see requirePeer.
+	requirePeerCert bool
 
 	// maxBodyBytes and maxInternalBodyBytes cap request bodies; see
 	// HandlerConfig.
@@ -168,6 +174,7 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		casClient:            &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: transport},
 		acceptor:             paxos.NewAcceptor(),
 		scheme:               NodeScheme(cfg.TLS),
+		requirePeerCert:      cfg.RequirePeerCert,
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
 		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
 	}
