@@ -2,8 +2,12 @@
 package gossip
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -180,4 +184,129 @@ func TestTransportDropsMessagesWhenFull(t *testing.T) {
 
 	// Assert - should not panic or deadlock
 	time.Sleep(100 * time.Millisecond)
+}
+
+// bigMemberList returns n members with realistic field sizes, enough that
+// their JSON is far larger than one datagram.
+func bigMemberList(n int) []*Member {
+	members := make([]*Member, n)
+	for i := range members {
+		id := fmt.Sprintf("node-%04d.us-west-2.internal.example", i)
+		members[i] = &Member{
+			ID: id, Address: id + ":8080", GossipAddr: id + ":8081",
+			Incarnation: 3, Heartbeat: 12345, UpdatedAt: time.Now(),
+			Status: MemberAlive, Weight: 1, DC: "us-west-2", Zone: "us-west-2a",
+		}
+	}
+	return members
+}
+
+// A member list too large for one datagram must still reach the peer.
+// Before chunking, Send refused it outright, so once a cluster outgrew one
+// packet no node could gossip at all and membership stopped converging.
+//
+// UDP may drop the tail of a burst when a loaded receiver's socket buffer
+// overflows, so like gossip itself the test resends each round until every
+// member has arrived, shuffling first as GetAll's map order does. Without the
+// shuffle the same members ride the dropped tail packets every round and
+// never arrive. Send must succeed every time.
+func TestTransportChunksLargeMemberList(t *testing.T) {
+	receiver := newTestTransport(t)
+	receiver.Start()
+	addr := fmt.Sprintf("127.0.0.1:%d", receiver.conn.LocalAddr().(*net.UDPAddr).Port)
+	sender := newTestTransport(t)
+
+	members := bigMemberList(500)
+	msg := &GossipMessage{Type: MessagePushPull, From: members[0].ID, Members: members}
+	seen := make(map[string]bool)
+	deadline := time.After(10 * time.Second)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for len(seen) < len(members) {
+		rng.Shuffle(len(members), func(i, j int) { members[i], members[j] = members[j], members[i] })
+		if err := sender.Send(addr, msg); err != nil {
+			t.Fatalf("send %d members: %v", len(members), err)
+		}
+		drainMembers(t, receiver, seen, 200*time.Millisecond, deadline)
+	}
+}
+
+// drainMembers records members arriving at r until it has been quiet for
+// quiet, failing the test if deadline fires first.
+func drainMembers(t *testing.T, r *Transport, seen map[string]bool, quiet time.Duration, deadline <-chan time.Time) {
+	t.Helper()
+	for {
+		select {
+		case got := <-r.Incoming():
+			for _, m := range got.Members {
+				seen[m.ID] = true
+			}
+		case <-time.After(quiet):
+			return
+		case <-deadline:
+			t.Fatalf("received %d members before the deadline", len(seen))
+		}
+	}
+}
+
+// Every packet fits the limit, the sender's own entry rides in the first one
+// (a bootstrap reply is addressed from it), and only the first asks for a
+// reply, so one bootstrap still draws exactly one reply.
+func TestEncodePackets(t *testing.T) {
+	members := bigMemberList(200)
+	sender := members[150]
+	msg := &GossipMessage{Type: MessagePushPull, From: sender.ID, WantReply: true, Members: members}
+
+	packets, err := encodePackets(msg, maxPacketBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packets) < 2 {
+		t.Fatalf("expected several packets, got %d", len(packets))
+	}
+	total := 0
+	for i, p := range packets {
+		if len(p) > maxPacketBytes {
+			t.Fatalf("packet %d is %d bytes, over %d", i, len(p), maxPacketBytes)
+		}
+		var got GossipMessage
+		if err := json.Unmarshal(p, &got); err != nil {
+			t.Fatalf("packet %d: %v", i, err)
+		}
+		if got.WantReply != (i == 0) {
+			t.Fatalf("packet %d: WantReply=%v", i, got.WantReply)
+		}
+		if i == 0 && got.Members[0].ID != sender.ID {
+			t.Fatalf("first packet starts with %s, want the sender %s", got.Members[0].ID, sender.ID)
+		}
+		total += len(got.Members)
+	}
+	if total != len(members) {
+		t.Fatalf("packets carry %d members, want %d", total, len(members))
+	}
+}
+
+func TestEncodePacketsEmptyMemberList(t *testing.T) {
+	packets, err := encodePackets(&GossipMessage{Type: MessagePushPull, From: "n1"}, maxPacketBytes)
+	if err != nil || len(packets) != 1 {
+		t.Fatalf("empty member list: %d packets, err=%v", len(packets), err)
+	}
+}
+
+// A member that cannot be sent must fail the send loudly rather than be
+// dropped from the list in silence: one that JSON cannot encode (a NaN
+// weight), and one whose entry alone is larger than a packet.
+func TestSendRejectsUnsendableMember(t *testing.T) {
+	sender := newTestTransport(t)
+	cases := map[string]*Member{
+		"unencodable": {ID: "n1", Weight: math.NaN()},
+		"oversized":   {ID: strings.Repeat("n", maxPacketBytes)},
+	}
+	for name, m := range cases {
+		t.Run(name, func(t *testing.T) {
+			msg := &GossipMessage{Type: MessagePushPull, From: "n0", Members: []*Member{m}}
+			if err := sender.Send("127.0.0.1:1", msg); err == nil {
+				t.Fatal("Send accepted a member it cannot deliver")
+			}
+		})
+	}
 }

@@ -1,10 +1,13 @@
 package paxos
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/colingraydon/continuum/internal/wal"
 )
 
 func b(n uint64, node string) Ballot { return Ballot{Counter: n, Node: node} }
@@ -282,4 +285,143 @@ func zeroFillNewestSegment(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatalf("zero-fill log tail: %v", err)
 	}
+}
+
+// Damage before the log's tail is corruption, not a torn write. The acceptor
+// must refuse to open rather than replay a prefix: a silently shortened log
+// forgets the promises and accepts after the damage, and a forgotten promise
+// lets two majorities accept conflicting values.
+func TestOpenRefusesMidLogCorruption(t *testing.T) {
+	cases := []struct {
+		name    string
+		corrupt func(t *testing.T, segs []string)
+	}{
+		{"crc in an older segment", func(t *testing.T, segs []string) {
+			overwriteAt(t, segs[0], 17, []byte{0xff}) // a byte of the first payload
+		}},
+		{"record that is not a log record", func(t *testing.T, segs []string) {
+			appendRaw(t, filepath.Dir(segs[0]), "not json")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			segs := writeRotatedAcceptorLog(t, dir)
+			tc.corrupt(t, segs)
+			if a, err := OpenAcceptor(dir); err == nil {
+				a.Close()
+				t.Fatal("OpenAcceptor replayed a corrupt log instead of failing")
+			}
+		})
+	}
+}
+
+// writeRotatedAcceptorLog writes promises for several keys under a tiny
+// rotation threshold so the log spans more than one segment.
+func writeRotatedAcceptorLog(t *testing.T, dir string) []string {
+	t.Helper()
+	w, err := wal.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetMaxSegmentBytes(64)
+	for i := range 4 {
+		st := keyState{Promised: b(uint64(i+1), "n1")}
+		payload, _ := json.Marshal(logRecord{Key: fmt.Sprintf("k%d", i), State: st})
+		if _, err := w.Append(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	segs, _ := filepath.Glob(filepath.Join(dir, "*.wal"))
+	if len(segs) < 2 {
+		t.Fatalf("need at least 2 segments, got %d", len(segs))
+	}
+	return segs
+}
+
+// appendRaw appends a CRC-valid record whose payload is not a log record.
+func appendRaw(t *testing.T, dir, payload string) {
+	t.Helper()
+	w, err := wal.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.Append([]byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// overwriteAt replaces bytes of the file at path starting at off.
+func overwriteAt(t *testing.T, path string, off int64, data []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
+	if err == nil {
+		_, err = f.WriteAt(data, off)
+		f.Close()
+	}
+	if err != nil {
+		t.Fatalf("overwrite: %v", err)
+	}
+}
+
+// Compaction must actually shrink the log. While the log fit in one segment,
+// TruncateThrough could not drop it (it never removes the open segment), so
+// each restart appended another copy of every live key and replayed all the
+// earlier copies, until the segment finally rotated at 64 MiB.
+func TestCompactionShrinksSingleSegmentLog(t *testing.T) {
+	dir := t.TempDir()
+	a, err := OpenAcceptor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(1); i <= 30; i++ {
+		if _, err := a.Prepare(fmt.Sprintf("k%d", i%3), b(i, "n1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Close()
+
+	var sizes []int64
+	for range 4 {
+		a, err := OpenAcceptor(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+		sizes = append(sizes, logBytes(t, dir))
+	}
+	for i := 1; i < len(sizes); i++ {
+		if sizes[i] > sizes[0] {
+			t.Fatalf("log grows across restarts: %v bytes", sizes)
+		}
+	}
+	if p, err := openAndPrepare(t, dir, "k1", b(1, "n0")); err != nil || p.OK {
+		t.Fatalf("compaction lost the promise gate: %+v err=%v", p, err)
+	}
+}
+
+func logBytes(t *testing.T, dir string) int64 {
+	t.Helper()
+	segs, _ := filepath.Glob(filepath.Join(dir, "*.wal"))
+	var n int64
+	for _, s := range segs {
+		fi, err := os.Stat(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += fi.Size()
+	}
+	return n
+}
+
+func openAndPrepare(t *testing.T, dir, key string, bal Ballot) (Promise, error) {
+	t.Helper()
+	a, err := OpenAcceptor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	return a.Prepare(key, bal)
 }
