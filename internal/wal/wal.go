@@ -5,6 +5,7 @@
 package wal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/colingraydon/continuum/internal/fsutil"
 )
 
 // DefaultMaxSegmentBytes is the rotation threshold for new segments.
@@ -31,6 +34,10 @@ const (
 	// Real payloads are small store mutations; the bound is a safety floor.
 	maxPayloadBytes = math.MaxUint32 - 8
 )
+
+// syncDir makes a new segment's directory entry durable. A variable so tests
+// can observe and fail it.
+var syncDir = fsutil.SyncDir
 
 // ErrPayloadTooLarge is returned by Append when a record's payload exceeds
 // what the frame's uint32 length field can represent.
@@ -325,6 +332,14 @@ func (w *Writer) startSegment(startSeq uint64) error {
 	if err != nil {
 		return fmt.Errorf("wal: create segment: %w", err)
 	}
+	// Fsyncing the segment makes its records durable but not its directory
+	// entry. Sync the directory before the first append, or a power loss can
+	// drop the whole segment along with records already acknowledged.
+	if err := syncDir(w.dir); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("wal: sync dir for new segment: %w", err)
+	}
 	w.f = f
 	w.segmentSize = 0
 	return nil
@@ -458,8 +473,8 @@ func readFrame(r io.Reader) (Record, error) {
 	if length < 8 {
 		return Record{}, fmt.Errorf("%w: %d", errBadLength, length)
 	}
-	payload := make([]byte, length-8)
-	if _, err := io.ReadFull(r, payload); err != nil {
+	payload, err := readPayload(r, int64(length)-8)
+	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 			return Record{}, errTornTail
 		}
@@ -472,6 +487,28 @@ func readFrame(r io.Reader) (Record, error) {
 		return Record{}, errCRC
 	}
 	return Record{Seq: seq, Payload: payload}, nil
+}
+
+// maxPrealloc caps the up-front allocation for a frame's payload. The length
+// comes from disk before the CRC is checked, so a corrupt header could
+// otherwise demand up to 4 GiB.
+const maxPrealloc = 1 << 20
+
+// readPayload reads exactly n bytes. Up to maxPrealloc it allocates them at
+// once; beyond that the buffer grows only as bytes actually arrive, so a
+// corrupt length that runs past the data costs at most about the data's size.
+func readPayload(r io.Reader, n int64) ([]byte, error) {
+	if n <= maxPrealloc {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(r, buf)
+		return buf, err
+	}
+	var buf bytes.Buffer
+	buf.Grow(maxPrealloc)
+	if _, err := io.CopyN(&buf, r, n); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // scanSegment returns the highest sequence number in the segment at path

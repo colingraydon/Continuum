@@ -1,4 +1,4 @@
-.PHONY: build run test test-race e2e e2e-integration fault sim sim-race bench bench-ci bench-report lint workflow-lint patch-coverage spec spec-trace docker clean
+.PHONY: build run test test-race e2e e2e-integration fault sim sim-race bench bench-ci bench-report lint workflow-lint vulncheck patch-coverage spec spec-trace docker clean
 
 build:
 	go build -o bin/continuum ./cmd/continuum
@@ -69,6 +69,11 @@ spec-trace:
 workflow-lint:
 	go -C tools install github.com/rhysd/actionlint/cmd/actionlint
 	actionlint -shellcheck= -pyflakes=
+
+# Scan for known vulnerabilities reachable from this module's code, including
+# the standard library of the toolchain go.mod selects.
+vulncheck:
+	go -C tools tool govulncheck -C .. ./...
 
 coverage:
 	go test -coverprofile=coverage.out ./...
