@@ -5,83 +5,23 @@ package fault
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 var binaryPath string
 
 func TestMain(m *testing.M) {
-	tmp, err := os.MkdirTemp("", "continuum-fault-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(tmp)
-
-	binaryPath = filepath.Join(tmp, "continuum")
-	out, err := exec.Command("go", "build", "-o", binaryPath, "github.com/colingraydon/continuum/cmd/continuum").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
-}
-
-// portReserver hands out ports for a cluster's processes and keeps each one
-// bound until release. Probing a port and closing it straight away lets the
-// kernel return the same number to the next probe, so two nodes in a cluster
-// could be given one port and the second to bind would fail at startup. Each
-// port is also reserved on the protocol the node will bind (HTTP is TCP,
-// gossip is UDP): a TCP probe says nothing about whether the UDP port is free.
-type portReserver struct {
-	t    *testing.T
-	held []interface{ Close() error }
-}
-
-func newPortReserver(t *testing.T) *portReserver {
-	r := &portReserver{t: t}
-	t.Cleanup(r.release)
-	return r
-}
-
-func (r *portReserver) tcp() string {
-	r.t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		r.t.Fatalf("reserve tcp port: %v", err)
-	}
-	r.held = append(r.held, l)
-	return fmt.Sprintf("%d", l.Addr().(*net.TCPAddr).Port)
-}
-
-func (r *portReserver) udp() string {
-	r.t.Helper()
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		r.t.Fatalf("reserve udp port: %v", err)
-	}
-	r.held = append(r.held, conn)
-	return fmt.Sprintf("%d", conn.LocalAddr().(*net.UDPAddr).Port)
-}
-
-// release frees every reserved port so the processes can bind them. Call it
-// only once nothing else in the harness will ask the kernel for a port, or a
-// proxy could be handed one a node is about to bind.
-func (r *portReserver) release() {
-	for _, h := range r.held {
-		h.Close()
-	}
-	r.held = nil
+	os.Exit(harness.RunWithBinary(m, &binaryPath))
 }
 
 // clusterConfig parameterizes a fault-injection cluster. Zero values take the
@@ -208,10 +148,10 @@ func newCluster(t *testing.T, cfg clusterConfig) *cluster {
 
 	// Proxies are created while the reservations are held, so their own :0
 	// binds cannot land on a port promised to a node.
-	ports := newPortReserver(t)
+	ports := harness.New(t)
 	for i := 0; i < cfg.nodes; i++ {
-		bindPort := ports.tcp()
-		gossipPort := ports.udp()
+		bindPort := ports.TCP()
+		gossipPort := ports.UDP()
 		n := &node{
 			id:         fmt.Sprintf("node%d", i+1),
 			dc:         cfg.dcOf(i),
@@ -223,7 +163,7 @@ func newCluster(t *testing.T, cfg clusterConfig) *cluster {
 		}
 		c.nodes = append(c.nodes, n)
 	}
-	ports.release()
+	ports.Release()
 	t.Cleanup(func() {
 		for _, n := range c.nodes {
 			c.killQuiet(n)

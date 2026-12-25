@@ -5,6 +5,7 @@
 package wal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -306,6 +307,22 @@ func (w *Writer) TruncateThrough(snapshotSeq uint64) error {
 	return nil
 }
 
+// Rotate closes the current segment and starts a new one, so a following
+// TruncateThrough can drop everything written so far. Without it a log that
+// fits in one segment can never be truncated, because TruncateThrough always
+// keeps the open segment. Rotating an empty segment is a no-op.
+func (w *Writer) Rotate() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return errors.New("wal: writer closed")
+	}
+	if w.segmentSize == 0 {
+		return nil
+	}
+	return w.rotateLocked(w.nextSeq)
+}
+
 func (w *Writer) rotateLocked(startSeq uint64) error {
 	if w.f != nil {
 		if err := w.f.Sync(); err != nil {
@@ -472,8 +489,8 @@ func readFrame(r io.Reader) (Record, error) {
 	if length < 8 {
 		return Record{}, fmt.Errorf("%w: %d", errBadLength, length)
 	}
-	payload := make([]byte, length-8)
-	if _, err := io.ReadFull(r, payload); err != nil {
+	payload, err := readPayload(r, int64(length)-8)
+	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 			return Record{}, errTornTail
 		}
@@ -486,6 +503,28 @@ func readFrame(r io.Reader) (Record, error) {
 		return Record{}, errCRC
 	}
 	return Record{Seq: seq, Payload: payload}, nil
+}
+
+// maxPrealloc caps the up-front allocation for a frame's payload. The length
+// comes from disk before the CRC is checked, so a corrupt header could
+// otherwise demand up to 4 GiB.
+const maxPrealloc = 1 << 20
+
+// readPayload reads exactly n bytes. Up to maxPrealloc it allocates them at
+// once; beyond that the buffer grows only as bytes actually arrive, so a
+// corrupt length that runs past the data costs at most about the data's size.
+func readPayload(r io.Reader, n int64) ([]byte, error) {
+	if n <= maxPrealloc {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(r, buf)
+		return buf, err
+	}
+	var buf bytes.Buffer
+	buf.Grow(maxPrealloc)
+	if _, err := io.CopyN(&buf, r, n); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // scanSegment returns the highest sequence number in the segment at path

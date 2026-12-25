@@ -5,35 +5,21 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 var binaryPath string
 
 func TestMain(m *testing.M) {
-	tmp, err := os.MkdirTemp("", "continuum-e2e-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create temp dir: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(tmp)
-
-	binaryPath = filepath.Join(tmp, "continuum")
-	out, err := exec.Command("go", "build", "-o", binaryPath, "github.com/colingraydon/continuum/cmd/continuum").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
-		os.Exit(1)
-	}
-
-	os.Exit(m.Run())
+	os.Exit(harness.RunWithBinary(m, &binaryPath))
 }
 
 // nodeResponse mirrors the subset of api.NodeResponse used in assertions.
@@ -55,15 +41,15 @@ type testNode struct {
 	cmd     *exec.Cmd
 }
 
-// freePort returns a free TCP port on localhost.
-func freePort(t *testing.T) string {
+// nodePorts reserves an HTTP (TCP) and a gossip (UDP) port for one node and
+// releases them for the process to bind. Holding both until both are chosen
+// keeps the kernel from handing the same number out twice.
+func nodePorts(t *testing.T) (httpPort, gossipPort string) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to find free port: %v", err)
-	}
-	defer l.Close()
-	return fmt.Sprintf("%d", l.Addr().(*net.TCPAddr).Port)
+	ports := harness.New(t)
+	httpPort, gossipPort = ports.TCP(), ports.UDP()
+	ports.Release()
+	return httpPort, gossipPort
 }
 
 // startNode starts a Continuum process with the provided extra env vars
@@ -71,8 +57,7 @@ func freePort(t *testing.T) string {
 // WRITE_QUORUM, READ_QUORUM, etc. The node is stopped on test cleanup.
 func startNode(t *testing.T, extraEnv ...string) *testNode {
 	t.Helper()
-	httpPort := freePort(t)
-	gossipPort := freePort(t)
+	httpPort, gossipPort := nodePorts(t)
 	id := "node-" + httpPort
 	addr := "127.0.0.1:" + httpPort
 
@@ -551,8 +536,7 @@ func TestProcessHintedHandoffDelivery(t *testing.T) {
 // TestProcessGracefulShutdown verifies that the server exits cleanly on
 // SIGTERM and stops accepting connections after shutdown completes.
 func TestProcessGracefulShutdown(t *testing.T) {
-	httpPort := freePort(t)
-	gossipPort := freePort(t)
+	httpPort, gossipPort := nodePorts(t)
 	id := "shutdown-node"
 	addr := "127.0.0.1:" + httpPort
 

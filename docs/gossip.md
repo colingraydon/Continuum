@@ -12,7 +12,7 @@ The gossip layer does not directly modify the ring, the store, or the hint buffe
 
 ### Transport
 
-Gossip messages are sent over UDP. Each message is a JSON-encoded member list. The transport uses a single `UDPConn` with a 65,536-byte receive buffer, which is the maximum UDP payload size. If a member list grows large enough that a single message exceeds 65KB, the message is dropped. In practice this is not a concern until a cluster reaches hundreds of nodes.
+Gossip messages are sent over UDP. Each message is a JSON-encoded member list. The sender splits a list that does not fit in 8 KiB across several datagrams. That is safe because the receiver merges members one at a time, so any split merges the same as the whole list. The sender's own entry goes in the first datagram, and only that one carries `WantReply`, so a bootstrap still draws a single reply. The limit sits well below the 65,507-byte IPv4 maximum, because a datagram larger than the path MTU travels as IP fragments, and losing one fragment loses the whole datagram. macOS also refuses datagrams over 9,216 bytes by default. The receive buffer stays at 65,536 bytes, so larger datagrams from older nodes still decode.
 
 UDP is fire-and-forget, so a gossip message that is lost in transit is not retried. The protocol tolerates this because membership updates propagate redundantly. The same information arrives from multiple peers within a few seconds.
 
@@ -84,7 +84,7 @@ When data migration completes, the node sets `Bootstrapping=false`. This propaga
 
 `SEED_NODES` is a comma-separated list of existing node addresses. On startup, the joining node pushes its member list to each seed with the `WantReply` flag set. A seed that receives a `WantReply` message pushes its own member list straight back to the sender. Within a few rounds, the joining node's membership has propagated to the full cluster, and the existing cluster's membership has propagated back to the new node.
 
-The reply matters most on rejoin. A brand-new node is unknown to its seeds, so they naturally start gossiping to it. A node that crashed and stayed down long enough to be marked `dead` is different. It is excluded from every peer's alive set (`selectPeers` reads `GetAlive`), so no peer would gossip to it. It would never receive the cluster view, nor the stale entry it needs to refute. The bootstrap reply closes that gap, because the seed answers even a node it holds `dead`. The reply carries `WantReply=false`, so it never triggers a reply of its own. A bootstrap is at most two datagrams per seed.
+The reply matters most on rejoin. A brand-new node is unknown to its seeds, so they naturally start gossiping to it. A node that crashed and stayed down long enough to be marked `dead` is different. It is excluded from every peer's alive set (`selectPeers` reads `GetAlive`), so no peer would gossip to it. It would never receive the cluster view, nor the stale entry it needs to refute. The bootstrap reply closes that gap, because the seed answers even a node it holds `dead`. The reply carries `WantReply=false`, so it never triggers a reply of its own. A bootstrap is one exchange per seed: the request and its reply, each split into as many datagrams as the member list needs.
 
 ### Incarnation Numbers
 
@@ -105,7 +105,7 @@ Refutation only fires when the node *receives* gossip about itself. That is why 
 
 The choice is UDP with JSON-encoded full member lists.
 
-TCP would add connection setup overhead for every gossip round. Gossip is inherently lossy-tolerant, because the next gossip tick re-sends any dropped message within 1 second. So the reliability guarantees of TCP are unnecessary overhead. UDP is stateless and cheap. The 65KB payload limit is generous for member lists in clusters up to a few hundred nodes.
+TCP would add connection setup overhead for every gossip round. Gossip is inherently lossy-tolerant, because the next gossip tick re-sends any dropped message within 1 second. So the reliability guarantees of TCP are unnecessary overhead. UDP is stateless and cheap. A member list larger than one datagram is split across several, so cluster size is not capped by the packet size.
 
 The tradeoff is that lost gossip messages mean membership updates take slightly longer to propagate. In the worst case (consistent packet loss between two nodes), a node could be marked suspect even while healthy. The 5-second stale threshold provides enough headroom for transient packet loss. Sustained packet loss is failure detection working correctly.
 

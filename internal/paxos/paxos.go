@@ -172,6 +172,11 @@ func (a *Acceptor) compact(replayed int, lastSeq uint64) error {
 	if replayed <= len(a.keys) {
 		return nil
 	}
+	// Start the compacted copy in a fresh segment, so every segment holding
+	// the replayed records ends at or before lastSeq and can be dropped.
+	if err := a.log.Rotate(); err != nil {
+		return fmt.Errorf("paxos: compact rotate: %w", err)
+	}
 	for key, st := range a.keys {
 		if err := a.appendLocked(key, st); err != nil {
 			return fmt.Errorf("paxos: compact: %w", err)

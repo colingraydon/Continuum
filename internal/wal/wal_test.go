@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -619,6 +620,48 @@ func TestReadFrame_TruncatedPayload(t *testing.T) {
 	}
 }
 
+// The length field is read before the CRC can vouch for it. A corrupt header
+// claiming a ~4 GiB payload must not make recovery allocate 4 GiB: with
+// several logs replaying at startup that is an OOM kill, and the node never
+// comes up. The frame runs past the data, so it reads as a torn tail.
+func TestReadFrame_CorruptLengthDoesNotAllocateIt(t *testing.T) {
+	var hdr [headerSize]byte
+	binary.BigEndian.PutUint32(hdr[4:8], math.MaxUint32)
+	r := bytes.NewReader(append(hdr[:], make([]byte, 4096)...))
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := readFrame(r)
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, errTornTail) {
+		t.Fatalf("expected errTornTail, got %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 64<<20 {
+		t.Fatalf("reading a corrupt header allocated %d MiB", grew>>20)
+	}
+}
+
+// A payload above the up-front allocation cap still round-trips.
+func TestReadFrame_LargePayload(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := bytes.Repeat([]byte("x"), 3*maxPrealloc+7)
+	if _, err := w.Append(big); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	r, _ := NewReader(dir)
+	defer r.Close()
+	rec, err := r.Next()
+	if err != nil || !bytes.Equal(rec.Payload, big) {
+		t.Fatalf("large payload did not round-trip: len=%d err=%v", len(rec.Payload), err)
+	}
+}
+
 func TestOpen_BadSegmentName(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "xyz.wal"), nil, 0o644); err != nil {
@@ -992,5 +1035,45 @@ func TestRotationFailsWhenDirectorySyncFails(t *testing.T) {
 	}
 	if segs, _ := listSegments(dir); len(segs) != 1 {
 		t.Fatalf("failed rotation left %d segments, want the new one removed", len(segs))
+	}
+}
+
+// Rotate lets a single-segment log be truncated: after it, every record
+// written so far sits in a closed segment that TruncateThrough can drop.
+func TestRotate_LetsTruncateDropASingleSegment(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	last, _ := w.Append([]byte("old"))
+	if err := w.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Rotate(); err != nil { // empty segment: no-op
+		t.Fatal(err)
+	}
+	if _, err := w.Append([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.TruncateThrough(last); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := NewReader(dir)
+	defer r.Close()
+	if got := readPayloads(t, r); len(got) != 1 || got[0] != "new" {
+		t.Fatalf("after rotate and truncate, log holds %v, want [new]", got)
+	}
+}
+
+func TestRotate_AfterClose(t *testing.T) {
+	w, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := w.Rotate(); err == nil {
+		t.Fatal("Rotate on a closed writer succeeded")
 	}
 }

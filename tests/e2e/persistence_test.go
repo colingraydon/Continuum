@@ -16,8 +16,7 @@ import (
 // can reuse the same data dir without tripping the identity check.
 func startPersistentNode(t *testing.T, selfID, dataDir string) *testNode {
 	t.Helper()
-	httpPort := freePort(t)
-	gossipPort := freePort(t)
+	httpPort, gossipPort := nodePorts(t)
 	addr := "127.0.0.1:" + httpPort
 
 	env := append(os.Environ(),
@@ -71,7 +70,7 @@ func stopGracefully(t *testing.T, n *testNode) {
 
 func TestPersistence_SingleNodeSurvivesRestart(t *testing.T) {
 	dataDir := t.TempDir()
-	selfID := "persist-" + freePort(t)
+	selfID := "persist-node"
 
 	n := startPersistentNode(t, selfID, dataDir)
 	if code := n.put(t, "alpha", "one"); code != http.StatusNoContent {
@@ -107,7 +106,7 @@ func TestPersistence_RecoversFromWALOnlyAfterCrash(t *testing.T) {
 	// (which is fsynced on every write) carries the state. Recovery must
 	// rebuild the store from the WAL alone.
 	dataDir := t.TempDir()
-	selfID := "crash-" + freePort(t)
+	selfID := "crash-node"
 
 	n := startPersistentNode(t, selfID, dataDir)
 	if code := n.put(t, "k", "before-crash"); code != http.StatusNoContent {
