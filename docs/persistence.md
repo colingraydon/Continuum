@@ -32,7 +32,7 @@ DATA_DIR/
                              first startup, then removed
 ```
 
-The WAL is segmented and rotates at 64 MB. When the memtable exceeds `MEMTABLE_MAX_BYTES` (default 16 MiB), the store flushes it to a new SSTable and deletes the segments that the flush fully covers. Tables are named by the WAL sequence they cover, so the set of live tables is derivable from a directory listing. There is no manifest file until compaction requires one, because compaction must atomically swap N tables for one. The table rename is atomic and sibling-set merging is idempotent, so a crash anywhere in the flush sequence is safe. Either the WAL still covers the data, or the table and WAL briefly overlap and replay re-merges harmlessly.
+The WAL is segmented and rotates at 64 MB. Each new segment's directory is fsynced before the segment takes its first record, so a power loss cannot drop a segment whose records were already acknowledged. When the memtable exceeds `MEMTABLE_MAX_BYTES` (default 16 MiB), the store flushes it to a new SSTable and deletes the segments that the flush fully covers. Tables are named by the WAL sequence they cover, so the set of live tables is derivable from a directory listing. There is no manifest file until compaction requires one, because compaction must atomically swap N tables for one. The table rename is atomic and sibling-set merging is idempotent, so a crash anywhere in the flush sequence is safe. Either the WAL still covers the data, or the table and WAL briefly overlap and replay re-merges harmlessly.
 
 ## WAL record format
 
