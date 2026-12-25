@@ -40,8 +40,13 @@ func runWithBinary(m runner, path *string, pkg string) int {
 	return m.Run()
 }
 
+// build compiles pkg with the go command found on PATH. Sonar's go:S4036
+// warns that PATH could point at a planted binary. That is the point here:
+// these harnesses run under `go test`, and must build with the same toolchain
+// the developer or CI job is testing with, which is the one on PATH.
 func build(out, pkg string) error {
-	if output, err := exec.Command("go", "build", "-o", out, pkg).CombinedOutput(); err != nil {
+	cmd := exec.Command("go", "build", "-o", out, pkg) //NOSONAR go:S4036, see above
+	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("build failed: %w\n%s", err, output)
 	}
 	return nil
