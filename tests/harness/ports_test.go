@@ -1,4 +1,4 @@
-package testports
+package harness
 
 import (
 	"net"

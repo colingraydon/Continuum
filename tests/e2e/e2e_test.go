@@ -8,33 +8,18 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/colingraydon/continuum/tests/testports"
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 var binaryPath string
 
 func TestMain(m *testing.M) {
-	tmp, err := os.MkdirTemp("", "continuum-e2e-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create temp dir: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(tmp)
-
-	binaryPath = filepath.Join(tmp, "continuum")
-	out, err := exec.Command("go", "build", "-o", binaryPath, "github.com/colingraydon/continuum/cmd/continuum").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
-		os.Exit(1)
-	}
-
-	os.Exit(m.Run())
+	os.Exit(harness.RunWithBinary(m, &binaryPath))
 }
 
 // nodeResponse mirrors the subset of api.NodeResponse used in assertions.
@@ -61,7 +46,7 @@ type testNode struct {
 // keeps the kernel from handing the same number out twice.
 func nodePorts(t *testing.T) (httpPort, gossipPort string) {
 	t.Helper()
-	ports := testports.New(t)
+	ports := harness.New(t)
 	httpPort, gossipPort = ports.TCP(), ports.UDP()
 	ports.Release()
 	return httpPort, gossipPort

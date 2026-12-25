@@ -1,7 +1,4 @@
-// Package testports reserves localhost ports for the process-based test
-// harnesses (tests/e2e and tests/fault), which start real continuum binaries
-// that must each bind their own HTTP and gossip ports.
-package testports
+package harness
 
 import (
 	"fmt"

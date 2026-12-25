@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,26 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/colingraydon/continuum/tests/testports"
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 var binaryPath string
 
 func TestMain(m *testing.M) {
-	tmp, err := os.MkdirTemp("", "continuum-fault-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(tmp)
-
-	binaryPath = filepath.Join(tmp, "continuum")
-	out, err := exec.Command("go", "build", "-o", binaryPath, "github.com/colingraydon/continuum/cmd/continuum").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
+	os.Exit(harness.RunWithBinary(m, &binaryPath))
 }
 
 // clusterConfig parameterizes a fault-injection cluster. Zero values take the
@@ -162,7 +148,7 @@ func newCluster(t *testing.T, cfg clusterConfig) *cluster {
 
 	// Proxies are created while the reservations are held, so their own :0
 	// binds cannot land on a port promised to a node.
-	ports := testports.New(t)
+	ports := harness.New(t)
 	for i := 0; i < cfg.nodes; i++ {
 		bindPort := ports.TCP()
 		gossipPort := ports.UDP()
