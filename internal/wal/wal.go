@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/colingraydon/continuum/internal/fsutil"
 )
 
 // DefaultMaxSegmentBytes is the rotation threshold for new segments.
@@ -32,6 +34,10 @@ const (
 	// Real payloads are small store mutations; the bound is a safety floor.
 	maxPayloadBytes = math.MaxUint32 - 8
 )
+
+// syncDir makes a new segment's directory entry durable. A variable so tests
+// can observe and fail it.
+var syncDir = fsutil.SyncDir
 
 // ErrPayloadTooLarge is returned by Append when a record's payload exceeds
 // what the frame's uint32 length field can represent.
@@ -325,6 +331,14 @@ func (w *Writer) startSegment(startSeq uint64) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o644)
 	if err != nil {
 		return fmt.Errorf("wal: create segment: %w", err)
+	}
+	// Fsyncing the segment makes its records durable but not its directory
+	// entry. Sync the directory before the first append, or a power loss can
+	// drop the whole segment along with records already acknowledged.
+	if err := syncDir(w.dir); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("wal: sync dir for new segment: %w", err)
 	}
 	w.f = f
 	w.segmentSize = 0

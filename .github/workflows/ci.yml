@@ -163,6 +163,20 @@ jobs:
           go -C tools install github.com/rhysd/actionlint/cmd/actionlint
           actionlint -shellcheck= -pyflakes=
 
+  # Reachability-based vulnerability scan of the module and the standard
+  # library it builds with. go.mod's go directive picks the toolchain here, so
+  # a stale patch release shows up as stdlib findings (net/http mostly) and
+  # fails the job until the directive is bumped.
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+      - name: govulncheck
+        run: go -C tools tool govulncheck -C .. ./...
+
   # Model-checks the TLA+ specification. The other jobs run the system and
   # observe what happens; this one runs no Continuum code at all - it
   # enumerates every interleaving of the modelled protocol within bounded

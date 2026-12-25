@@ -979,3 +979,61 @@ func TestSyncUpTo_FsyncErrorSurfaces(t *testing.T) {
 		t.Fatalf("FsyncCount = %d, want 1 (the failed attempt is still counted)", got)
 	}
 }
+
+// A new segment's directory entry is not durable until the directory is
+// fsynced. Without that, a power loss can drop a rotated-in segment whole,
+// along with every record already fsynced into it.
+func TestNewSegmentSyncsDirectory(t *testing.T) {
+	var synced []string
+	orig := syncDir
+	syncDir = func(dir string) error { synced = append(synced, dir); return nil }
+	t.Cleanup(func() { syncDir = orig })
+
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if len(synced) != 1 || synced[0] != dir {
+		t.Fatalf("first segment: directory syncs %v, want [%s]", synced, dir)
+	}
+	w.SetMaxSegmentBytes(50)
+	for range 6 {
+		if _, err := w.Append([]byte("aaaaaaaa")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	segs, _ := listSegments(dir)
+	if len(synced) != len(segs) {
+		t.Fatalf("%d segments but %d directory syncs", len(segs), len(synced))
+	}
+}
+
+// If the directory sync fails, rotation must fail too, so the caller never
+// acknowledges a record written into a segment that may not survive.
+func TestRotationFailsWhenDirectorySyncFails(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	w.SetMaxSegmentBytes(50)
+
+	orig := syncDir
+	boom := errors.New("boom")
+	syncDir = func(string) error { return boom }
+	t.Cleanup(func() { syncDir = orig })
+
+	var appendErr error
+	for i := 0; i < 6 && appendErr == nil; i++ {
+		_, appendErr = w.Append([]byte("aaaaaaaa"))
+	}
+	if !errors.Is(appendErr, boom) {
+		t.Fatalf("append across a failed rotation: got %v, want %v", appendErr, boom)
+	}
+	if segs, _ := listSegments(dir); len(segs) != 1 {
+		t.Fatalf("failed rotation left %d segments, want the new one removed", len(segs))
+	}
+}

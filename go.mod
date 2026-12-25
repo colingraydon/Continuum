@@ -1,6 +1,6 @@
 module github.com/colingraydon/continuum
 
-go 1.26.1
+go 1.26.12
 
 require github.com/emirpasic/gods v1.18.1
 
