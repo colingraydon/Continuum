@@ -34,6 +34,25 @@ failures through the `store.WAL` interface to prove durable-before-visible
 ordering. If a package has an I/O boundary, there is a seam for making that
 boundary fail.
 
+### Fuzz targets
+
+Every decoder that reads bytes Continuum did not just write has a Go fuzz
+target. That covers the WAL frame reader, SSTable files, store and hint-log
+records, the paxos log, gossip datagrams, and the JSON body of every HTTP
+endpoint. Each target asserts what must hold for any input: no panic, no
+allocation of a size the input merely claims, and a frame that decodes must
+re-encode to the same bytes. Gossip and the HTTP endpoints are reachable by
+any host on the network, so for them this is a security property, not only
+robustness.
+
+The seed inputs, including every crasher the fuzzer has found (kept under
+each package's `testdata/fuzz/`), run as ordinary tests in `go test ./...`.
+`make fuzz` runs the fuzzer itself on each target, 60 seconds apiece by
+default (`FUZZTIME=5m make fuzz` for longer). Byte mutation rarely invents
+JSON tokens such as `null`, so the JSON targets carry structural seeds. That
+is how a single `{"members":[null]}` datagram that crashed any node was
+found.
+
 ## Layer 2: the randomized store model test
 
 `TestStoreRandomOpsAgainstModel` (`internal/store/model_test.go`) drives the

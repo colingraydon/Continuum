@@ -1,4 +1,4 @@
-.PHONY: build run test test-race e2e e2e-integration fault sim sim-race bench bench-ci bench-report lint workflow-lint vulncheck patch-coverage spec spec-trace docker clean
+.PHONY: build run test test-race e2e e2e-integration fault sim sim-race fuzz bench bench-ci bench-report lint workflow-lint vulncheck patch-coverage spec spec-trace docker clean
 
 build:
 	go build -o bin/continuum ./cmd/continuum
@@ -30,6 +30,20 @@ sim:
 # interleavings no per-package unit test can.
 sim-race:
 	go test -race -tags sim -timeout 900s ./tests/sim/...
+
+# Run each fuzz target for FUZZTIME (default 60s). The seeds and saved
+# crashers already run in `make test`; this searches for new ones.
+FUZZTIME ?= 60s
+FUZZ_TARGETS = internal/wal:FuzzReadFrame internal/sstable:FuzzReader \
+	internal/store:FuzzApplyWALRecord internal/store:FuzzDecodeTableEntry \
+	internal/hintstore:FuzzApplyReplayRecord internal/gossip:FuzzHandleDatagram \
+	internal/paxos:FuzzOpenAcceptor api:FuzzJSONEndpoints
+fuzz:
+	@for t in $(FUZZ_TARGETS); do \
+		pkg=$${t%%:*}; fn=$${t##*:}; \
+		echo "== $$fn ($$pkg)"; \
+		go test -run '^$$' -fuzz "^$$fn\$$" -fuzztime $(FUZZTIME) ./$$pkg/ || exit 1; \
+	done
 
 bench:
 	go test -bench=. -benchmem ./benchmarks/

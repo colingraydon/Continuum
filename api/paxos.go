@@ -88,7 +88,10 @@ type prepareResponse struct {
 // through the acceptor and report local committed state.
 func (h *Handler) PaxosPrepare(w http.ResponseWriter, req *http.Request) {
 	var pr prepareRequest
-	if err := json.NewDecoder(req.Body).Decode(&pr); err != nil || pr.Key == "" {
+	if !decodeBody(w, req, h.maxInternalBodyBytes, &pr) {
+		return
+	}
+	if pr.Key == "" {
 		http.Error(w, errInvalidBody, http.StatusBadRequest)
 		return
 	}
@@ -123,7 +126,10 @@ func (h *Handler) localPrepare(key string, b paxos.Ballot) (prepareResponse, err
 // PaxosPropose handles the accept phase on a replica.
 func (h *Handler) PaxosPropose(w http.ResponseWriter, req *http.Request) {
 	var m paxos.Mutation
-	if err := json.NewDecoder(req.Body).Decode(&m); err != nil || m.Key == "" {
+	if !decodeBody(w, req, h.maxInternalBodyBytes, &m) {
+		return
+	}
+	if m.Key == "" {
 		http.Error(w, errInvalidBody, http.StatusBadRequest)
 		return
 	}
@@ -143,7 +149,10 @@ func (h *Handler) PaxosPropose(w http.ResponseWriter, req *http.Request) {
 // re-commits idempotently (an equal clock is dropped as an idempotent write).
 func (h *Handler) PaxosCommit(w http.ResponseWriter, req *http.Request) {
 	var m paxos.Mutation
-	if err := json.NewDecoder(req.Body).Decode(&m); err != nil || m.Key == "" {
+	if !decodeBody(w, req, h.maxInternalBodyBytes, &m) {
+		return
+	}
+	if m.Key == "" {
 		http.Error(w, errInvalidBody, http.StatusBadRequest)
 		return
 	}
@@ -176,7 +185,7 @@ func (h *Handler) postPaxos(address, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, schemeHTTP+address+path, bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, h.nodeURL(address, path), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
