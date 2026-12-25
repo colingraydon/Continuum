@@ -19,6 +19,9 @@ const maxUDPPacketSize = 65536
 // datagrams over 9,216 bytes by default.
 const maxPacketBytes = 8 << 10
 
+// socketReadBufferBytes is the receive buffer each transport asks for.
+const socketReadBufferBytes = 4 << 20
+
 type MessageType int
 
 const (
@@ -62,6 +65,11 @@ func NewTransport(port string) (*Transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on UDP port %s: %w", port, err)
 	}
+	// A large member list arrives as a burst of packets, and whatever the
+	// socket buffer cannot hold while listen decodes is dropped. Ask for room
+	// for several bursts. This is best-effort: the kernel caps it (rmem_max on
+	// Linux), and gossip tolerates the loss that remains.
+	_ = conn.SetReadBuffer(socketReadBufferBytes)
 
 	return &Transport{
 		conn:     conn,

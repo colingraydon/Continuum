@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net"
 	"strings"
 	"testing"
@@ -204,9 +205,11 @@ func bigMemberList(n int) []*Member {
 // Before chunking, Send refused it outright, so once a cluster outgrew one
 // packet no node could gossip at all and membership stopped converging.
 //
-// UDP may drop some of a burst (a loaded CI runner's receive buffer
-// overflows), so like gossip itself the test resends each round until every
-// member has arrived. Send must succeed every time.
+// UDP may drop the tail of a burst when a loaded receiver's socket buffer
+// overflows, so like gossip itself the test resends each round until every
+// member has arrived, shuffling first as GetAll's map order does. Without the
+// shuffle the same members ride the dropped tail packets every round and
+// never arrive. Send must succeed every time.
 func TestTransportChunksLargeMemberList(t *testing.T) {
 	receiver := newTestTransport(t)
 	receiver.Start()
@@ -217,7 +220,9 @@ func TestTransportChunksLargeMemberList(t *testing.T) {
 	msg := &GossipMessage{Type: MessagePushPull, From: members[0].ID, Members: members}
 	seen := make(map[string]bool)
 	deadline := time.After(10 * time.Second)
+	rng := rand.New(rand.NewPCG(1, 2))
 	for len(seen) < len(members) {
+		rng.Shuffle(len(members), func(i, j int) { members[i], members[j] = members[j], members[i] })
 		if err := sender.Send(addr, msg); err != nil {
 			t.Fatalf("send %d members: %v", len(members), err)
 		}
