@@ -28,6 +28,8 @@
 | `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |
+| `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest JSON body a client can send to the key, node, gossip and replicate endpoints. A larger body gets 413, so this also caps a single value's size |
+| `MAX_INTERNAL_BODY_BYTES` | `268435456` (256 MiB) | Largest node-to-node body: replica sub-writes, the paxos phases, and the anti-entropy and migration batches on `/sync/keys` and `/sync/push`. Keep it well above `MAX_BODY_BYTES`, because a replica sub-write wraps the client's value in clocks |
 
 These notes cover specific variables.
 
