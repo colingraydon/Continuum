@@ -24,7 +24,7 @@ type Gossiper struct {
 	stale      time.Duration
 }
 
-func NewGossiper(selfID string, gossipPort string, ml *MemberList, t Conn) *Gossiper {
+func NewGossiper(selfID, gossipPort string, ml *MemberList, t Conn) *Gossiper {
 	return &Gossiper{
 		memberList: ml,
 		transport:  t,

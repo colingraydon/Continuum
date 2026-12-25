@@ -59,13 +59,13 @@ func durableOnce(c *cluster, k *keyState) bool {
 }
 
 func maxSeqIn(nr nodeResponse) uint64 {
-	max := seqOf(nr.Value)
+	highest := seqOf(nr.Value)
 	for _, s := range nr.Siblings {
-		if v := seqOf(s.Value); v > max {
-			max = v
+		if v := seqOf(s.Value); v > highest {
+			highest = v
 		}
 	}
-	return max
+	return highest
 }
 
 // verifyConvergence asserts eventual consistency: after faults heal, every

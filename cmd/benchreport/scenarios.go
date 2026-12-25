@@ -101,7 +101,7 @@ func (c *cluster) close() {
 	}
 }
 
-func (c *cluster) request(method, path string, body string, wantStatus int) error {
+func (c *cluster) request(method, path, body string, wantStatus int) error {
 	var rdr io.Reader
 	if body != "" {
 		rdr = strings.NewReader(body)

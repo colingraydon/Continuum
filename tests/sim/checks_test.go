@@ -47,13 +47,13 @@ func durableOnce(c *simCluster, k *keyState) bool {
 		if err != nil || code != http.StatusOK {
 			continue
 		}
-		max := seqOf(nr.Value)
+		highest := seqOf(nr.Value)
 		for _, s := range nr.Siblings {
-			if v := seqOf(s.Value); v > max {
-				max = v
+			if v := seqOf(s.Value); v > highest {
+				highest = v
 			}
 		}
-		if max >= k.lastAcked {
+		if highest >= k.lastAcked {
 			return true
 		}
 	}
