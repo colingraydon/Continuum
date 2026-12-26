@@ -1,7 +1,7 @@
 package api
 
 import (
-	"log"
+	"log/slog"
 
 	"github.com/colingraydon/continuum/internal/store"
 )
@@ -161,7 +161,7 @@ func (h *Handler) repairSurvivor(key, nodeID, addr string, s SiblingResponse) {
 			err = h.store.Put(key, s.Value, v)
 		}
 		if err != nil {
-			log.Printf("read repair: local store %s for key %s: %v", nodeID, key, err)
+			slog.Error("read repair: local store failed", "node", nodeID, "key", key, "err", err)
 		}
 		return
 	}
@@ -173,7 +173,7 @@ func (h *Handler) repairSurvivor(key, nodeID, addr string, s SiblingResponse) {
 		err = h.replicateToSync(addr, dc, key, s.Value, s.Clocks)
 	}
 	if err != nil {
-		log.Printf("read repair: failed to repair %s for key %s: %v", nodeID, key, err)
+		slog.Warn("read repair: repair failed", "node", nodeID, "key", key, "err", err)
 	}
 }
 

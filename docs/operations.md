@@ -40,6 +40,8 @@
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |
 | `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest JSON body a client can send to the key, node, gossip and replicate endpoints. A larger body gets 413, so this also caps a single value's size |
 | `MAX_INTERNAL_BODY_BYTES` | `268435456` (256 MiB) | Largest node-to-node body: replica sub-writes, the paxos phases, and the anti-entropy and migration batches on `/sync/keys` and `/sync/push`. Keep it well above `MAX_BODY_BYTES`, because a replica sub-write wraps the client's value in clocks |
+| `LOG_FORMAT` | `text` | Log output format: `text` (`key=value` lines) or `json` (one JSON object per line). See [Logs](#logs) |
+| `LOG_LEVEL` | `info` | Lowest level logged: `debug`, `info`, `warn` or `error` |
 
 These notes cover specific variables.
 
@@ -68,6 +70,14 @@ The table is static config and must be identical on every node. That keeps place
 Setting the table also unlocks the `local_one` and `local_quorum` per-request consistency levels. They count acknowledgements only within the coordinator's own DC, so they keep serving through a remote-DC outage. Both require this variable plus a matching `SELF_DC`. Without them, they return 400. See [multi-DC](multi-dc.md) and the [API reference](api.md).
 
 `DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node whose last clean shutdown is older than `GCTTL` (24 h by default, `TOMBSTONE_GC_TTL_MS`) discards its local data and re-bootstraps from peers. That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
+
+## Logs
+
+The node writes structured logs to stderr with Go's `log/slog`. The default `text` format writes one `key=value` line per record, for example `time=... level=WARN msg="migration: push failed" addr=node2:8080 err="..."`. `LOG_FORMAT=json` writes the same fields as one JSON object per line, for log shippers. Each message starts with its component (`persist:`, `gossip:`, `migration:`, `antientropy:` and so on), so you can still grep by component. Values such as keys, node IDs and errors are separate fields, not part of the message.
+
+`LOG_LEVEL` sets the lowest level that is logged. Failures that lose data or stop a local operation (a failed flush, WAL or hint-log write, or an apply to the local store) log at `error`. Failures that the node retries or repairs later (an unreachable peer, a failed hint delivery, a stale Merkle snapshot) log at `warn`. Routine progress (startup, bootstrap, shutdown steps, membership changes) logs at `info`. A startup failure logs at `error` and exits with status 1. An invalid `LOG_FORMAT` or `LOG_LEVEL` stops startup.
+
+Log lines changed shape when the node moved from the standard `log` package to `log/slog`. A line such as `migration: push to node2:8080 failed: ...` is now `msg="migration: push failed" addr=node2:8080 err=...`. Update any alert or parser that matches the old text.
 
 ## Running Locally
 

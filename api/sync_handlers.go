@@ -2,7 +2,7 @@ package api
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -48,7 +48,7 @@ func (h *Handler) GetSyncBucketKeys(w http.ResponseWriter, req *http.Request) {
 	}
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
-		log.Printf("sync bucket keys scan: %v", err)
+		slog.Error("sync: bucket keys scan failed", "err", err)
 		http.Error(w, errLocalRead, http.StatusInternalServerError)
 		return
 	}
@@ -93,7 +93,7 @@ func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibling) {
 	for key, sibs := range entries {
 		if key == "" {
-			log.Printf("%s: skipping %d entries with an empty key", source, len(sibs))
+			slog.Warn(source+": skipping entries with an empty key", "count", len(sibs))
 			continue
 		}
 		for _, sib := range sibs {
@@ -105,7 +105,7 @@ func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibli
 				err = h.store.Put(key, sib.Value, v)
 			}
 			if err != nil {
-				log.Printf("%s: apply %s: %v", source, key, err)
+				slog.Error(source+": apply failed", "key", key, "err", err)
 			}
 		}
 	}
@@ -145,7 +145,7 @@ func (h *Handler) GetSyncState(w http.ResponseWriter, req *http.Request) {
 	}
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
-		log.Printf("sync state scan: %v", err)
+		slog.Error("sync: state scan failed", "err", err)
 		http.Error(w, errLocalRead, http.StatusInternalServerError)
 		return
 	}
@@ -186,7 +186,7 @@ func (h *Handler) GetSyncKeys(w http.ResponseWriter, req *http.Request) {
 	for _, key := range body.Keys {
 		entry, ok, err := h.store.Get(key)
 		if err != nil {
-			log.Printf("sync keys read %s: %v", key, err)
+			slog.Error("sync: keys read failed", "key", key, "err", err)
 			continue
 		}
 		if !ok {

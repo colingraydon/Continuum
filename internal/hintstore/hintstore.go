@@ -1,7 +1,7 @@
 package hintstore
 
 import (
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -140,7 +140,7 @@ func (hs *HintStore) Store(nodeID string, h Hint) {
 	// logged rather than surfaced.
 	if logRef != nil {
 		if err := logRef.syncUpTo(walSeq); err != nil {
-			log.Printf("hintstore: sync failed for %s: %v", nodeID, err)
+			slog.Error("hintstore: sync failed", "node", nodeID, "err", err)
 		}
 	}
 }
@@ -174,7 +174,7 @@ func (hs *HintStore) Drain(nodeID string) []Hint {
 	// crash mid-delivery could resurrect already-delivered hints on restart.
 	if logRef != nil {
 		if err := logRef.syncUpTo(walSeq); err != nil {
-			log.Printf("hintstore: sync failed draining %s: %v", nodeID, err)
+			slog.Error("hintstore: sync failed while draining", "node", nodeID, "err", err)
 		}
 	}
 	return out
@@ -230,7 +230,7 @@ func (hs *HintStore) ExpireOld() {
 
 	if logRef != nil && len(removed) > 0 {
 		if err := logRef.syncUpTo(walSeq); err != nil {
-			log.Printf("hintstore: sync failed expiring hints: %v", err)
+			slog.Error("hintstore: sync failed while expiring hints", "err", err)
 		}
 	}
 	hs.maybeCompact()

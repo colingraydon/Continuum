@@ -3,7 +3,7 @@ package gossip
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"time"
 )
@@ -97,7 +97,7 @@ func (t *Transport) Start() {
 
 func (t *Transport) Stop() {
 	if err := t.conn.Close(); err != nil {
-		log.Printf("failed to close transport connection: %v", err)
+		slog.Warn("gossip: close transport connection failed", "err", err)
 	}
 }
 

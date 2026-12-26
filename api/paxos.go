@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -235,7 +235,7 @@ func (h *Handler) prepareReplica(key string, b paxos.Ballot, n *ring.Node, resul
 	resp, err := h.sendPrepare(n, key, b)
 	switch {
 	case err != nil:
-		log.Printf("paxos prepare %s on %s: %v", key, n.ID, err)
+		slog.Warn("paxos: prepare failed", "key", key, "node", n.ID, "err", err)
 		results <- nil
 	case !resp.OK:
 		rejected <- resp.Promised
@@ -306,7 +306,7 @@ func (h *Handler) sendPropose(n *ring.Node, m paxos.Mutation) *paxos.Promise {
 		err = h.postPaxos(n.Address, pathPaxosPropose, m, &p)
 	}
 	if err != nil {
-		log.Printf("paxos propose %s on %s: %v", m.Key, n.ID, err)
+		slog.Warn("paxos: propose failed", "key", m.Key, "node", n.ID, "err", err)
 		return nil
 	}
 	return &p
@@ -341,7 +341,7 @@ func (h *Handler) commitPhase(m paxos.Mutation, replicas []*ring.Node, majority 
 				break
 			}
 		} else {
-			log.Printf("paxos commit %s on %s: %v", m.Key, r.nodeID, r.err)
+			slog.Warn("paxos: commit failed", "key", m.Key, "node", r.nodeID, "err", r.err)
 			failed = append(failed, r.nodeID)
 		}
 	}

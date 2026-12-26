@@ -1,7 +1,7 @@
 package api
 
 import (
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/colingraydon/continuum/internal/gossip"
@@ -55,7 +55,7 @@ func (h *Handler) DeliverHints(nodeID, address string) {
 	if len(hints) == 0 {
 		return
 	}
-	log.Printf("hinted handoff: delivering %d hints to %s", len(hints), nodeID)
+	slog.Info("hinted handoff: delivering hints", "hints", len(hints), "node", nodeID)
 	var requeued int
 	dc := h.ring.NodeDC(nodeID)
 	for _, hint := range hints {
@@ -66,13 +66,13 @@ func (h *Handler) DeliverHints(nodeID, address string) {
 			err = h.replicateToSync(address, dc, hint.Key, hint.Value, hint.Clocks)
 		}
 		if err != nil {
-			log.Printf("hinted handoff: failed to deliver hint for %s to %s: %v", hint.Key, nodeID, err)
+			slog.Warn("hinted handoff: deliver hint failed", "key", hint.Key, "node", nodeID, "err", err)
 			h.hintStore.Store(nodeID, hint)
 			requeued++
 		}
 	}
 	if requeued > 0 {
-		log.Printf("hinted handoff: re-buffered %d undelivered hints for %s", requeued, nodeID)
+		slog.Warn("hinted handoff: re-buffered undelivered hints", "hints", requeued, "node", nodeID)
 	}
 }
 
@@ -104,7 +104,7 @@ func (h *Handler) DeliverPendingHints() {
 // The pass waits until the node is alive: against a node that is still down it
 // would spend a full vnode sweep on connection timeouts.
 func (h *Handler) OnHintLoss(nodeID string, dropped int) {
-	log.Printf("hinted handoff: dropped %d undelivered hints for %s; scheduling anti-entropy resync", dropped, nodeID)
+	slog.Warn("hinted handoff: dropped undelivered hints; scheduling anti-entropy resync", "hints", dropped, "node", nodeID)
 	if h.resync == nil {
 		return
 	}

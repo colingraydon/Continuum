@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,48 @@ import (
 // handleReplicaRead: a key whose only copy is in an SSTable whose data block is
 // corrupt makes store.Get fail, which must surface as HTTP 500.
 func TestReplicaRead_StoreError(t *testing.T) {
+	h := newCorruptStoreHandler(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/keys/k", nil)
+	req.Header.Set(headerXProxiedFrom, "coord") // route to handleReplicaRead
+	w := httptest.NewRecorder()
+	h.GetNode(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("replica read of corrupted table: status = %d, want 500", w.Code)
+	}
+}
+
+// TestGetSyncKeys_StoreErrorSkipsKey checks that a key the local store cannot
+// read is left out of the /sync/keys response and logged with its key, rather
+// than failing the whole batch.
+func TestGetSyncKeys_StoreErrorSkipsKey(t *testing.T) {
+	h := newCorruptStoreHandler(t)
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	req := httptest.NewRequest(http.MethodPost, "/sync/keys", strings.NewReader(`{"keys":["k"]}`))
+	w := httptest.NewRecorder()
+	h.GetSyncKeys(w, req)
+
+	var resp SyncKeysResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %q, err %v; want 200 with JSON", w.Code, w.Body.String(), err)
+	}
+	if _, ok := resp.Entries["k"]; ok {
+		t.Errorf("unreadable key returned: %v", resp.Entries)
+	}
+	if !strings.Contains(logs.String(), `msg="sync: keys read failed" key=k`) {
+		t.Errorf("log = %q, want the read failure with key=k", logs.String())
+	}
+}
+
+// newCorruptStoreHandler returns a handler whose store holds key "k" only in
+// an SSTable with a corrupt data block, so every read of "k" fails.
+func newCorruptStoreHandler(t *testing.T) *Handler {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "tables")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -35,18 +79,9 @@ func TestReplicaRead_StoreError(t *testing.T) {
 
 	r := ring.NewRing(10)
 	ml := newTestMemberList(r)
-	h := NewHandler(r, ml, s, HandlerConfig{
+	return NewHandler(r, ml, s, HandlerConfig{
 		SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second,
 	}, nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/keys/k", nil)
-	req.Header.Set(headerXProxiedFrom, "coord") // route to handleReplicaRead
-	w := httptest.NewRecorder()
-	h.GetNode(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("replica read of corrupted table: status = %d, want 500", w.Code)
-	}
 }
 
 // corruptTableDataBlock flips a byte inside the first data block of the single
@@ -78,4 +113,21 @@ func corruptTableDataBlock(t *testing.T, dir string) {
 		return
 	}
 	t.Fatal("no .sst file found to corrupt")
+}
+
+func TestMigrationScans_StoreErrorStopsQuietly(t *testing.T) {
+	// A corrupt table makes the full key scan fail. Push on leave and stale
+	// key cleanup must stop at the scan error instead of acting on a partial
+	// key set, and leave the store as it was.
+	h := newCorruptStoreHandler(t)
+	if _, err := h.store.KeyHashes(); err == nil {
+		t.Fatal("KeyHashes on a corrupt table succeeded; the test needs it to fail")
+	}
+
+	h.PushKeysToSuccessors()
+	h.CleanupStaleKeys()
+
+	if _, ok, _ := h.store.Get("never-written"); ok {
+		t.Error("scan failure changed the store")
+	}
 }

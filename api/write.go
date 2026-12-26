@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -179,7 +179,7 @@ func (h *Handler) bootstrapClock(key string) map[string]uint64 {
 	clocks := make(map[string]uint64)
 	entry, ok, err := h.store.Get(key)
 	if err != nil {
-		log.Printf("bootstrap clock %s: %v", key, err)
+		slog.Warn("write: bootstrap clock failed", "key", key, "err", err)
 		return clocks
 	}
 	if ok {

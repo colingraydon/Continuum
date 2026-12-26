@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -43,7 +43,7 @@ type node struct {
 func mustNewMetrics() *metrics.Metrics {
 	m, err := metrics.New()
 	if err != nil {
-		log.Fatalf("metrics: %v", err)
+		fatal("metrics: create registry failed", "err", err)
 	}
 	return m
 }
@@ -59,7 +59,7 @@ const memoryOnlyWarning = "WARNING: DATA_DIR is not set, so this node is memory-
 // warnIfMemoryOnly logs memoryOnlyWarning when dataDir is empty.
 func warnIfMemoryOnly(dataDir string) {
 	if dataDir == "" {
-		log.Print(memoryOnlyWarning)
+		slog.Warn(memoryOnlyWarning)
 	}
 }
 
@@ -69,10 +69,10 @@ func mustRecoverStore(cfg config, m *metrics.Metrics) (*store.Store, *persistenc
 	warnIfMemoryOnly(cfg.dataDir)
 	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, cfg.gcTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
 	if err != nil {
-		log.Fatalf("persist: recover failed: %v", err)
+		fatal("persist: recover failed", "err", err)
 	}
 	if err := m.RegisterBlockCache(s.BlockCacheStats); err != nil {
-		log.Fatalf("metrics: block cache: %v", err)
+		fatal("metrics: register block cache failed", "err", err)
 	}
 	return s, persist
 }
@@ -83,7 +83,7 @@ func newRing(cfg config) *ring.Ring {
 	r := ring.NewRing(cfg.replicas)
 	if len(cfg.dcReplication) > 0 {
 		r.SetDCReplication(cfg.dcReplication)
-		log.Printf("multi-DC placement: %v (total RF %d)", cfg.dcReplication, cfg.replicationFactor)
+		slog.Info("multi-DC placement", "dc_replication", cfg.dcReplication, "total_rf", cfg.replicationFactor)
 	}
 	return r
 }
@@ -107,7 +107,7 @@ func newMemberList(cfg config, r *ring.Ring, hptr *atomic.Pointer[api.Handler]) 
 func openGossipTransport(cfg config) *gossip.Transport {
 	transport, err := gossip.NewTransport(cfg.gossipPort)
 	if err != nil {
-		log.Fatalf("failed to create gossip transport: %v", err)
+		fatal("gossip: create transport failed", "err", err)
 	}
 	transport.SetKeys(cfg.gossipKeys)
 	return transport
@@ -125,7 +125,7 @@ func (n *node) beginBootstrap(discarded bool) bool {
 		n.members.SetBootstrapping(n.cfg.selfID, true)
 	}
 	if len(n.cfg.seedNodes) > 0 {
-		log.Printf("bootstrapping from seed nodes: %v", n.cfg.seedNodes)
+		slog.Info("bootstrapping from seed nodes", "seeds", n.cfg.seedNodes)
 		n.gossiper.Bootstrap(n.cfg.seedNodes)
 	}
 	return bootstrapping
@@ -145,7 +145,7 @@ func startAliveHeartbeat(ctx context.Context, p *persistence) {
 	}
 	touch := func() {
 		if err := p.markAlive(); err != nil {
-			log.Printf("persist: alive heartbeat: %v", err)
+			slog.Error("persist: alive heartbeat failed", "err", err)
 		}
 	}
 	touch()
@@ -167,7 +167,7 @@ func startAliveHeartbeat(ctx context.Context, p *persistence) {
 func advertisedPort(selfAddress string) string {
 	_, port, err := net.SplitHostPort(selfAddress)
 	if err != nil {
-		log.Fatalf("invalid SELF_ADDRESS %q: %v", selfAddress, err)
+		fatal("config: invalid SELF_ADDRESS", "self_address", selfAddress, "err", err)
 	}
 	return port
 }
@@ -228,7 +228,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 	// Ring and membership gauges are read at scrape time, so they stay
 	// current whether or not anyone calls GET /stats.
 	if err := n.metrics.RegisterCluster(stats.NewAggregator(r, n.members).GetStats); err != nil {
-		log.Fatalf("metrics: cluster: %v", err)
+		fatal("metrics: register cluster failed", "err", err)
 	}
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.
@@ -256,7 +256,7 @@ func openAcceptor(dataDir string) *paxos.Acceptor {
 	}
 	a, err := paxos.OpenAcceptor(filepath.Join(dataDir, "paxos"))
 	if err != nil {
-		log.Fatalf("paxos: open acceptor log: %v", err)
+		fatal("paxos: open acceptor log failed", "err", err)
 	}
 	return a
 }
@@ -288,9 +288,9 @@ func startHTTPServer(cfg config, httpPort string, h *api.Handler, serverTLS *tls
 	}
 	srv := newHTTPServer(":"+bindPort, api.BuildMux(h), serverTLS)
 	go func() {
-		log.Printf("starting server on :%s (gossip on :%s) as %s", bindPort, cfg.gossipPort, cfg.selfID)
+		slog.Info("starting server", "http_port", bindPort, "gossip_port", cfg.gossipPort, "node", cfg.selfID)
 		if err := serve(srv); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server error: %v", err)
+			fatal("server error", "err", err)
 		}
 	}()
 	return srv
@@ -341,13 +341,13 @@ func (n *node) repair(ctx context.Context, grace time.Duration, what string, pul
 	switch {
 	case awaitPeers(ctx, n.members, grace, seedRetryInterval, resend):
 		if err := pull(ctx); err != nil {
-			log.Printf("migration: repair %s did not finish, staying bootstrapping: %v", what, err)
+			slog.Warn("migration: repair did not finish; staying bootstrapping", "repair", what, "err", err)
 			return
 		}
 	case ctx.Err() != nil:
 		return
 	default:
-		log.Printf("migration: no peers within %v (%s); serving standalone", grace, what)
+		slog.Warn("migration: no peers; serving standalone", "grace", grace, "repair", what)
 	}
 	n.members.SetBootstrapping(n.cfg.selfID, false)
 	startAliveHeartbeat(ctx, n.persist)
@@ -375,41 +375,41 @@ func (n *node) shutdown() {
 	// Stop taking requests first. Every write this node acknowledged is then
 	// in the store before the key push, and every hint an in-flight request
 	// buffers is in the hint store before the flush and close below.
-	log.Printf("shutdown: draining in-flight requests")
+	slog.Info("shutdown: draining in-flight requests")
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer drainCancel()
 	if err := n.server.Shutdown(drainCtx); err != nil {
-		log.Printf("shutdown: drain error: %v", err)
+		slog.Error("shutdown: drain failed", "err", err)
 	}
 
-	log.Printf("shutdown: pushing keys to successors")
+	slog.Info("shutdown: pushing keys to successors")
 	n.handler.PushKeysToSuccessors()
 
-	log.Printf("shutdown: notifying peers")
+	slog.Info("shutdown: notifying peers")
 	n.gossiper.NotifyDead()
 
-	log.Printf("shutdown: flushing pending hints to alive nodes")
+	slog.Info("shutdown: flushing pending hints to alive nodes")
 	n.handler.DeliverPendingHints()
 
 	// Persist remove records from the flush and compact the hint log before
 	// exit. No request can store a hint any more.
 	if err := n.hints.Close(); err != nil {
-		log.Printf("shutdown: hintstore close error: %v", err)
+		slog.Error("shutdown: hintstore close failed", "err", err)
 	}
 
 	if n.compactionDone != nil {
-		log.Printf("shutdown: waiting for in-flight compaction")
+		slog.Info("shutdown: waiting for in-flight compaction")
 		<-n.compactionDone
 	}
 
-	log.Printf("shutdown: finalizing persistence")
+	slog.Info("shutdown: finalizing persistence")
 	if err := n.persist.finalize(); err != nil {
-		log.Printf("shutdown: finalize error: %v", err)
+		slog.Error("shutdown: finalize failed", "err", err)
 	}
 
 	// Requests are drained, so no paxos phase can be in flight.
 	if err := n.acceptor.Close(); err != nil {
-		log.Printf("shutdown: paxos acceptor close error: %v", err)
+		slog.Error("shutdown: paxos acceptor close failed", "err", err)
 	}
 
 	// Snapshot the Merkle trees so the next clean start skips the full store
@@ -417,10 +417,10 @@ func (n *node) shutdown() {
 	// final. Best-effort: a failure just means the next start rebuilds.
 	if n.merklePath != "" {
 		if err := n.antiEntropy.SaveSnapshot(n.merklePath); err != nil {
-			log.Printf("shutdown: merkle snapshot error: %v", err)
+			slog.Error("shutdown: merkle snapshot failed", "err", err)
 		}
 	}
 
 	n.gossiper.Stop()
-	log.Printf("shutdown: complete")
+	slog.Info("shutdown: complete")
 }
