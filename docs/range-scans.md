@@ -51,7 +51,8 @@ peers it uses `X-Proxied-From`-marked local scans. It then merges the results:
 - For each key, the sibling sets from all nodes merge under vector clock
   dominance (the same `mergeResponses` that point reads use). Dominated
   versions drop, and concurrent versions surface as siblings.
-- A key whose lone surviving sibling is a tombstone is omitted. This is why
+- A key whose surviving siblings are all tombstones is omitted. That covers
+  one tombstone, and several left by concurrent deletes. This is why
   local scans must return tombstones. If they didn't, a node that still holds a
   stale live value would resurrect a deleted key in scan results. The tombstone
   must be present at the merge to dominate it.

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/internal/store"
 )
 
 func TestGetNode(t *testing.T) {
@@ -114,5 +116,43 @@ func TestGetNode_AllNodesBootstrapping(t *testing.T) {
 
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("expected 503 when all read nodes are bootstrapping, got %d", w.Code)
+	}
+}
+
+// TestConcurrentDeletesReadAsDeleted pins that a key whose surviving
+// siblings are all tombstones reads as deleted. Two deletes through
+// different coordinators leave concurrent tombstones; GET used to return 200
+// with two deleted siblings and the scan listed the key, because both only
+// treated a single tombstone survivor as a delete.
+func TestConcurrentDeletesReadAsDeleted(t *testing.T) {
+	h := newTestHandler(t)
+	h.memberList.Add("self", "localhost:8080")
+	clock := func(c map[string]uint64) store.VectorClockVersion { return store.VectorClockVersion{Clocks: c} }
+	for _, err := range []error{
+		h.store.Put("k", "v", clock(map[string]uint64{"a": 1})),
+		h.store.Delete("k", clock(map[string]uint64{"a": 1, "c1": 1})),
+		h.store.Delete("k", clock(map[string]uint64{"a": 1, "c2": 1})),
+		h.store.Put("k-live", "v", clock(map[string]uint64{"a": 1})),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	h.GetNode(w, httptest.NewRequest(http.MethodGet, "/keys/k", nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("GET after concurrent deletes: got %d %s, want 404", w.Code, w.Body.String())
+	}
+	if w.Header().Get(headerXSessionClock) == "" {
+		t.Error("tombstone 404 is missing the X-Session-Clock header")
+	}
+
+	sw, resp := doScan(t, h, "prefix=k", false)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("scan: got %d", sw.Code)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].Key != "k-live" {
+		t.Errorf("scan after concurrent deletes: got %+v, want only k-live", resp.Items)
 	}
 }

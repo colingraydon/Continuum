@@ -76,8 +76,9 @@ func isCandidateDuplicate(cv store.VectorClockVersion, survivors []mergeCandidat
 // mergeResponses merges sibling sets from multiple replica responses into the
 // canonical set of surviving siblings. Entries dominated by a higher-clock
 // sibling are dropped; genuinely concurrent entries are preserved. The caller
-// interprets a single Deleted survivor as a tombstone (404) and multiple
-// survivors as a conflict (siblings). Nil means no replica held the key.
+// interprets an all-tombstone set as deleted (404, see allDeleted) and
+// multiple survivors otherwise as a conflict (siblings). Nil means no replica
+// held the key.
 func mergeResponses(responses []NodeResponse) []SiblingResponse {
 	all := collectCandidates(responses)
 	if len(all) == 0 {
@@ -100,6 +101,18 @@ func mergeResponses(responses []NodeResponse) []SiblingResponse {
 		out[i] = SiblingResponse{Value: s.value, Clocks: s.clocks, Deleted: s.deleted}
 	}
 	return out
+}
+
+// allDeleted reports whether survivors is non-empty and every survivor is a
+// tombstone. Concurrent deletes leave several tombstone survivors, and the key
+// is just as deleted as with one, so GET answers 404 and a scan skips it.
+func allDeleted(survivors []SiblingResponse) bool {
+	for _, s := range survivors {
+		if !s.Deleted {
+			return false
+		}
+	}
+	return len(survivors) > 0
 }
 
 // staleReplicas returns a nodeID→address map for every response that is

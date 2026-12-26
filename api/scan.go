@@ -209,7 +209,7 @@ func (h *Handler) remoteScan(address string, params scanParams) ([]ScanItem, err
 // key - beyond that horizon a node may hold more data the page cut off. Keys
 // past the horizon are deferred to the next page via the cursor. Within the
 // horizon: per-key sibling sets merge under vector-clock dominance
-// (mergeResponses), keys whose lone survivor is a tombstone are dropped, and
+// (mergeResponses), keys whose survivors are all tombstones are dropped, and
 // the page is cut at `limit`. Next is the exclusive resume cursor: the last
 // emitted key when the page filled, otherwise the horizon; empty means done.
 func mergeScanResults(collected []nodeScanResult, limit int) ScanKeysResponse {
@@ -239,8 +239,8 @@ func mergeScanResults(collected []nodeScanResult, limit int) ScanKeysResponse {
 			return resp
 		}
 		survivors := mergeResponses(perKey[k])
-		if len(survivors) == 1 && survivors[0].Deleted {
-			continue // fully deleted key
+		if allDeleted(survivors) {
+			continue // fully deleted key, possibly by concurrent deletes
 		}
 		resp.Items = append(resp.Items, toScanResult(k, survivors))
 	}
