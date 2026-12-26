@@ -93,3 +93,4 @@ nav:
       - 'TLA+ specification': tla-spec.md
       - testing: testing.md
       - 'design: paxos cas': paxos-cas-design.md
+      - roadmap: roadmap.md
