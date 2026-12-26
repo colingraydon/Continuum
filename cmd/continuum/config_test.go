@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,26 @@ func TestParseConfig_RejectsInvalidNumbers(t *testing.T) {
 			_, err := parseConfig()
 			if err == nil || !strings.Contains(err.Error(), tc.key) {
 				t.Fatalf("parseConfig() with %s=%q: err = %v, want an error naming %s", tc.key, tc.val, err, tc.key)
+			}
+		})
+	}
+}
+
+// SEED_NODES tolerates spaces after commas and stray empty entries, so
+// "n1:8080, n2:8080" bootstraps from both seeds.
+func TestLoadConfig_SeedNodesTrimmed(t *testing.T) {
+	cases := map[string][]string{
+		"":                            nil,
+		" , ":                         nil,
+		"n1:8080, n2:8080":            {"n1:8080", "n2:8080"},
+		" n1:8080 ,,\tn2:8080 , ":     {"n1:8080", "n2:8080"},
+		"10.0.0.2:9090,10.0.0.3:9090": {"10.0.0.2:9090", "10.0.0.3:9090"},
+	}
+	for raw, want := range cases {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("SEED_NODES", raw)
+			if got := loadConfig().seedNodes; !slices.Equal(got, want) {
+				t.Errorf("seedNodes = %q, want %q", got, want)
 			}
 		})
 	}
