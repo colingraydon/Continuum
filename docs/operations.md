@@ -27,7 +27,7 @@
 | `HINT_TTL_MS` | `3600000` (1 h) | How long an undelivered hint is kept. It must be shorter than `TOMBSTONE_GC_TTL_MS`, or startup fails: a hint delivered after its key's tombstone was purged would bring the deleted value back |
 | `HINT_CAP_PER_NODE` | `10000` | Buffered hints per target node. Past the cap the oldest are evicted and left to anti-entropy |
 | `GOSSIP_KEY` | (none) | Shared secret, at least 32 bytes, that signs and verifies every gossip datagram. Comma-separate two keys to rotate (sign with the first, accept any). See [Security](security.md#gossip-authentication) |
-| `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join |
+| `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join. Spaces around each address and empty entries are ignored |
 | `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes. Capped at `16` |
 | `SELF_ZONE` | (none) | Failure-domain label (rack, AZ). Replica placement spreads each key across distinct zones |
 | `SELF_DC` | (none) | Data-center label, the failure domain above `SELF_ZONE`. Drives per-DC placement when `REPLICATION_FACTOR_BY_DC` is set (see [multi-DC](multi-dc.md)) |

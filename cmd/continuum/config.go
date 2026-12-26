@@ -252,10 +252,7 @@ func loadConfig() config {
 func parseConfig() (config, error) {
 	e := &envParser{}
 	selfAddress := getEnvString("SELF_ADDRESS", "localhost:8080")
-	var seedNodes []string
-	if val := os.Getenv("SEED_NODES"); val != "" {
-		seedNodes = strings.Split(val, ",")
-	}
+	seedNodes := parseSeedNodes(os.Getenv("SEED_NODES"))
 	gossipPort := getEnvString("GOSSIP_PORT", "8081")
 	replicaTimeout := e.durationMs("REPLICA_TIMEOUT_MS", 500*time.Millisecond)
 
@@ -294,6 +291,19 @@ func parseConfig() (config, error) {
 		return config{}, err
 	}
 	return cfg, nil
+}
+
+// parseSeedNodes splits SEED_NODES on commas, trims each entry and drops
+// empty ones, so "n1:8080, n2:8080" names two seeds and not " n2:8080",
+// which gossip would fail to resolve. No entries returns nil.
+func parseSeedNodes(raw string) []string {
+	var seeds []string
+	for _, s := range strings.Split(raw, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			seeds = append(seeds, s)
+		}
+	}
+	return seeds
 }
 
 // loadReplication fills the replica targets, quorums and default
