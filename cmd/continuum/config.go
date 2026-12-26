@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -66,40 +68,77 @@ type config struct {
 	gossipKeys [][]byte
 }
 
-func getEnvInt(key string, dflt int) int {
-	if val := os.Getenv(key); val != "" {
-		if parsed, err := strconv.Atoi(val); err == nil {
-			return parsed
-		}
-	}
-	return dflt
+// envParser reads numeric settings from the environment. An unset or empty
+// variable takes its default. A set value that does not parse or is out of
+// range is recorded as an error, so startup fails instead of silently running
+// on the default.
+type envParser struct {
+	errs []error
 }
 
-func getEnvPositiveInt(key string, dflt int) int {
-	if val := os.Getenv(key); val != "" {
-		if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
-			return parsed
-		}
-	}
-	return dflt
+func (e *envParser) invalid(key, val, want string) {
+	e.errs = append(e.errs, fmt.Errorf("%s=%q: want %s", key, val, want))
 }
 
-func getEnvFloat64(key string, dflt float64) float64 {
-	if val := os.Getenv(key); val != "" {
-		if parsed, err := strconv.ParseFloat(val, 64); err == nil && parsed > 0 {
-			return parsed
-		}
-	}
-	return dflt
+// err returns every invalid value seen so far, or nil.
+func (e *envParser) err() error {
+	return errors.Join(e.errs...)
 }
 
-func getEnvDurationMs(key string, dflt time.Duration) time.Duration {
-	if val := os.Getenv(key); val != "" {
-		if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
-			return time.Duration(parsed) * time.Millisecond
-		}
+// int reads any integer. BLOCK_CACHE_BYTES uses it, where <= 0 means off.
+func (e *envParser) int(key string, dflt int) int {
+	val := os.Getenv(key)
+	if val == "" {
+		return dflt
 	}
-	return dflt
+	n, err := strconv.Atoi(val)
+	if err != nil {
+		e.invalid(key, val, "an integer")
+		return dflt
+	}
+	return n
+}
+
+func (e *envParser) positiveInt(key string, dflt int) int {
+	val := os.Getenv(key)
+	if val == "" {
+		return dflt
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil || n <= 0 {
+		e.invalid(key, val, "a positive integer")
+		return dflt
+	}
+	return n
+}
+
+func (e *envParser) positiveFloat(key string, dflt float64) float64 {
+	val := os.Getenv(key)
+	if val == "" {
+		return dflt
+	}
+	f, err := strconv.ParseFloat(val, 64)
+	if err != nil || !(f > 0) || math.IsInf(f, 1) {
+		e.invalid(key, val, "a positive number")
+		return dflt
+	}
+	return f
+}
+
+// maxDurationMs is the largest millisecond count a time.Duration can hold.
+const maxDurationMs = math.MaxInt64 / int64(time.Millisecond)
+
+func (e *envParser) durationMs(key string, dflt time.Duration) time.Duration {
+	val := os.Getenv(key)
+	if val == "" {
+		return dflt
+	}
+	n, err := strconv.ParseInt(val, 10, 64)
+	if err != nil || n <= 0 || n > maxDurationMs {
+		e.invalid(key, val, "a positive number of milliseconds")
+		return dflt
+	}
+	return time.Duration(n) * time.Millisecond
 }
 
 func getEnvString(key, dflt string) string {
@@ -192,110 +231,136 @@ func resolveDefaultConsistency(level string, multiDC, explicitQuorums bool) (str
 	return level, nil
 }
 
+// loadConfig reads the node's configuration from the environment. Any
+// invalid setting is fatal.
 func loadConfig() config {
-	selfDC := getEnvString("SELF_DC", "")
-
-	dcReplication, err := parseDCReplication(getEnvString("REPLICATION_FACTOR_BY_DC", ""))
+	cfg, err := parseConfig()
 	if err != nil {
-		log.Fatalf("REPLICATION_FACTOR_BY_DC: %v", err)
-	}
-	if err := validateDCReplication(dcReplication, selfDC); err != nil {
 		log.Fatal(err)
 	}
-	tlsFiles := tlsconf.Files{
-		Cert:        getEnvString("TLS_CERT_FILE", ""),
-		Key:         getEnvString("TLS_KEY_FILE", ""),
-		CA:          getEnvString("TLS_CA_FILE", ""),
-		RequirePeer: requirePeerCert(getEnvString("TLS_REQUIRE_PEER_CERT", "")),
-	}
-	if err := tlsFiles.Validate(); err != nil {
-		log.Fatal(err)
-	}
-	gossipKeys, err := gossip.ParseKeys(getEnvString("GOSSIP_KEY", ""))
-	if err != nil {
-		log.Fatalf("GOSSIP_KEY: %v", err)
-	}
-	apiTokens, err := apitoken.Parse(getEnvString("API_TOKEN", ""))
-	if err != nil {
-		log.Fatalf("API_TOKEN: %v", err)
-	}
-	if len(apiTokens) > 0 && tlsFiles.Cert == "" {
+	if len(cfg.apiTokens) > 0 && cfg.tls.Cert == "" {
 		log.Print("WARNING: API_TOKEN is set without TLS, so the token crosses the network in plaintext")
 	}
+	if cfg.defaultConsistency != "" {
+		log.Printf("key requests without ?consistency= use %s", cfg.defaultConsistency)
+	}
+	return cfg
+}
 
-	// Per-DC targets replace the cluster-wide factor rather than sitting beside
-	// it, so quorum math keeps working off a single total.
-	replicationFactor := getEnvInt("REPLICATION_FACTOR", 3)
-	if len(dcReplication) > 0 {
-		replicationFactor = totalReplicationFactor(dcReplication)
-	}
-	defaultQuorum := replicationFactor/2 + 1
-	writeQuorum := getEnvPositiveInt("WRITE_QUORUM", defaultQuorum)
-	readQuorum := getEnvPositiveInt("READ_QUORUM", defaultQuorum)
-
-	if writeQuorum > replicationFactor {
-		log.Fatalf("WRITE_QUORUM (%d) exceeds REPLICATION_FACTOR (%d): writes will always fail", writeQuorum, replicationFactor)
-	}
-	if readQuorum > replicationFactor {
-		log.Fatalf("READ_QUORUM (%d) exceeds REPLICATION_FACTOR (%d): reads will always fail", readQuorum, replicationFactor)
-	}
-	explicitQuorums := getEnvPositiveInt("WRITE_QUORUM", 0) > 0 || getEnvPositiveInt("READ_QUORUM", 0) > 0
-	defaultConsistency, err := resolveDefaultConsistency(getEnvString("DEFAULT_CONSISTENCY", ""), len(dcReplication) > 0, explicitQuorums)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if defaultConsistency != "" {
-		log.Printf("key requests without ?consistency= use %s", defaultConsistency)
-	}
-
-	gcTTL := getEnvDurationMs("TOMBSTONE_GC_TTL_MS", antientropy.GCTTL)
-	hintTTL := getEnvDurationMs("HINT_TTL_MS", defaultHintTTL)
-	if err := validateSafetyWindows(gcTTL, hintTTL); err != nil {
-		log.Fatal(err)
-	}
-
+// parseConfig reads the node's configuration from the environment and
+// returns an error for any setting that is invalid.
+func parseConfig() (config, error) {
+	e := &envParser{}
 	selfAddress := getEnvString("SELF_ADDRESS", "localhost:8080")
 	var seedNodes []string
 	if val := os.Getenv("SEED_NODES"); val != "" {
 		seedNodes = strings.Split(val, ",")
 	}
-
 	gossipPort := getEnvString("GOSSIP_PORT", "8081")
-	replicaTimeout := getEnvDurationMs("REPLICA_TIMEOUT_MS", 500*time.Millisecond)
+	replicaTimeout := e.durationMs("REPLICA_TIMEOUT_MS", 500*time.Millisecond)
 
-	return config{
-		replicas:             getEnvInt("REPLICAS", 150),
-		replicationFactor:    replicationFactor,
-		dcReplication:        dcReplication,
-		writeQuorum:          writeQuorum,
-		readQuorum:           readQuorum,
-		defaultConsistency:   defaultConsistency,
-		selfID:               getEnvString("SELF_ID", selfAddress),
-		selfAddress:          selfAddress,
-		httpBindPort:         getEnvString("HTTP_BIND_PORT", ""),
-		gossipPort:           gossipPort,
-		gossipAdvertise:      getEnvString("GOSSIP_ADVERTISE_ADDR", net.JoinHostPort(advertiseHost(selfAddress), gossipPort)),
-		seedNodes:            seedNodes,
-		replicaTimeout:       replicaTimeout,
-		syncInterval:         getEnvDurationMs("SYNC_INTERVAL_MS", 30*time.Second),
-		hintDeliveryInterval: getEnvDurationMs("HINT_DELIVERY_INTERVAL_MS", 30*time.Second),
-		crossDCReplicaTimeout: getEnvDurationMs("CROSS_DC_REPLICA_TIMEOUT_MS", defaultCrossDCReplicaTimeout(replicaTimeout)),
-		crossDCSyncEvery:      getEnvPositiveInt("CROSS_DC_SYNC_EVERY", 4),
-		selfWeight:            getEnvFloat64("SELF_WEIGHT", 1.0),
+	cfg := config{
+		replicas:              e.positiveInt("REPLICAS", 150),
+		selfID:                getEnvString("SELF_ID", selfAddress),
+		selfAddress:           selfAddress,
+		httpBindPort:          getEnvString("HTTP_BIND_PORT", ""),
+		gossipPort:            gossipPort,
+		gossipAdvertise:       getEnvString("GOSSIP_ADVERTISE_ADDR", net.JoinHostPort(advertiseHost(selfAddress), gossipPort)),
+		seedNodes:             seedNodes,
+		replicaTimeout:        replicaTimeout,
+		syncInterval:          e.durationMs("SYNC_INTERVAL_MS", 30*time.Second),
+		hintDeliveryInterval:  e.durationMs("HINT_DELIVERY_INTERVAL_MS", 30*time.Second),
+		crossDCReplicaTimeout: e.durationMs("CROSS_DC_REPLICA_TIMEOUT_MS", defaultCrossDCReplicaTimeout(replicaTimeout)),
+		crossDCSyncEvery:      e.positiveInt("CROSS_DC_SYNC_EVERY", 4),
+		selfWeight:            e.positiveFloat("SELF_WEIGHT", 1.0),
 		selfZone:              getEnvString("SELF_ZONE", ""),
-		selfDC:                selfDC,
+		selfDC:                getEnvString("SELF_DC", ""),
 		dataDir:               getEnvString("DATA_DIR", ""),
-		memtableMaxBytes:      int64(getEnvPositiveInt("MEMTABLE_MAX_BYTES", 16<<20)),
-		blockCacheBytes:       int64(getEnvInt("BLOCK_CACHE_BYTES", 16<<20)), // <= 0 disables the cache
-		maxBodyBytes:          int64(getEnvPositiveInt("MAX_BODY_BYTES", int(api.DefaultMaxBodyBytes))),
-		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
-		tls:                   tlsFiles,
-		gossipKeys:            gossipKeys,
-		apiTokens:             apiTokens,
-		gcTTL:                 gcTTL,
-		hintTTL:               hintTTL,
-		hintCapPerNode:        getEnvPositiveInt("HINT_CAP_PER_NODE", defaultHintCapPerNode),
+		memtableMaxBytes:      int64(e.positiveInt("MEMTABLE_MAX_BYTES", 16<<20)),
+		blockCacheBytes:       int64(e.int("BLOCK_CACHE_BYTES", 16<<20)), // <= 0 disables the cache
+		maxBodyBytes:          int64(e.positiveInt("MAX_BODY_BYTES", int(api.DefaultMaxBodyBytes))),
+		maxInternalBodyBytes:  int64(e.positiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
+		gcTTL:                 e.durationMs("TOMBSTONE_GC_TTL_MS", antientropy.GCTTL),
+		hintTTL:               e.durationMs("HINT_TTL_MS", defaultHintTTL),
+		hintCapPerNode:        e.positiveInt("HINT_CAP_PER_NODE", defaultHintCapPerNode),
 	}
+	if err := cfg.loadReplication(e); err != nil {
+		return config{}, err
+	}
+	if err := cfg.loadSecurity(); err != nil {
+		return config{}, err
+	}
+	if err := validateSafetyWindows(cfg.gcTTL, cfg.hintTTL); err != nil {
+		return config{}, err
+	}
+	return cfg, nil
+}
+
+// loadReplication fills the replica targets, quorums and default
+// consistency. It runs after the other numeric settings are read, so all
+// invalid values are reported together before any quorum check.
+func (c *config) loadReplication(e *envParser) error {
+	dcReplication, err := parseDCReplication(getEnvString("REPLICATION_FACTOR_BY_DC", ""))
+	if err != nil {
+		return fmt.Errorf("REPLICATION_FACTOR_BY_DC: %w", err)
+	}
+	if err := validateDCReplication(dcReplication, c.selfDC); err != nil {
+		return err
+	}
+	// Per-DC targets replace the cluster-wide factor rather than sitting beside
+	// it, so quorum math keeps working off a single total.
+	replicationFactor := e.positiveInt("REPLICATION_FACTOR", 3)
+	if len(dcReplication) > 0 {
+		replicationFactor = totalReplicationFactor(dcReplication)
+	}
+	defaultQuorum := replicationFactor/2 + 1
+	writeQuorum := e.positiveInt("WRITE_QUORUM", defaultQuorum)
+	readQuorum := e.positiveInt("READ_QUORUM", defaultQuorum)
+	if err := e.err(); err != nil {
+		return err
+	}
+
+	if writeQuorum > replicationFactor {
+		return fmt.Errorf("WRITE_QUORUM (%d) exceeds REPLICATION_FACTOR (%d): writes will always fail", writeQuorum, replicationFactor)
+	}
+	if readQuorum > replicationFactor {
+		return fmt.Errorf("READ_QUORUM (%d) exceeds REPLICATION_FACTOR (%d): reads will always fail", readQuorum, replicationFactor)
+	}
+	explicitQuorums := os.Getenv("WRITE_QUORUM") != "" || os.Getenv("READ_QUORUM") != ""
+	defaultConsistency, err := resolveDefaultConsistency(getEnvString("DEFAULT_CONSISTENCY", ""), len(dcReplication) > 0, explicitQuorums)
+	if err != nil {
+		return err
+	}
+	c.replicationFactor = replicationFactor
+	c.dcReplication = dcReplication
+	c.writeQuorum = writeQuorum
+	c.readQuorum = readQuorum
+	c.defaultConsistency = defaultConsistency
+	return nil
+}
+
+// loadSecurity fills the TLS files, gossip keys and API tokens.
+func (c *config) loadSecurity() error {
+	requirePeer, err := requirePeerCert(getEnvString("TLS_REQUIRE_PEER_CERT", ""))
+	if err != nil {
+		return err
+	}
+	c.tls = tlsconf.Files{
+		Cert:        getEnvString("TLS_CERT_FILE", ""),
+		Key:         getEnvString("TLS_KEY_FILE", ""),
+		CA:          getEnvString("TLS_CA_FILE", ""),
+		RequirePeer: requirePeer,
+	}
+	if err := c.tls.Validate(); err != nil {
+		return err
+	}
+	if c.gossipKeys, err = gossip.ParseKeys(getEnvString("GOSSIP_KEY", "")); err != nil {
+		return fmt.Errorf("GOSSIP_KEY: %w", err)
+	}
+	if c.apiTokens, err = apitoken.Parse(getEnvString("API_TOKEN", "")); err != nil {
+		return fmt.Errorf("API_TOKEN: %w", err)
+	}
+	return nil
 }
 
 // minCrossDCReplicaTimeout is the floor of the default cross-DC replica
@@ -313,17 +378,16 @@ func defaultCrossDCReplicaTimeout(replicaTimeout time.Duration) time.Duration {
 }
 
 // requirePeerCert parses TLS_REQUIRE_PEER_CERT. Empty and "false" leave it
-// off and "true" turns it on. Anything else is fatal, so a typo cannot leave
-// a cluster open while its operator believes it is locked down.
-func requirePeerCert(v string) bool {
+// off and "true" turns it on. Anything else is an error, so a typo cannot
+// leave a cluster open while its operator believes it is locked down.
+func requirePeerCert(v string) (bool, error) {
 	switch v {
 	case "", "false":
-		return false
+		return false, nil
 	case "true":
-		return true
+		return true, nil
 	}
-	log.Fatalf("TLS_REQUIRE_PEER_CERT: want true or false, got %q", v)
-	return false
+	return false, fmt.Errorf("TLS_REQUIRE_PEER_CERT: want true or false, got %q", v)
 }
 
 // advertiseHost extracts the host part of SELF_ADDRESS for building the
