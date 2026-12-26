@@ -175,8 +175,9 @@ func advertisedPort(selfAddress string) string {
 // merkleSnapshotPath returns where the Merkle trees are snapshotted. With
 // persistence enabled, a clean restart restores the trees from the shutdown
 // snapshot instead of rescanning every table; a crash (WAL tail replayed past
-// the snapshot) or missing snapshot rebuilds as before. Memory-only mode has
-// no snapshot.
+// the snapshot) or missing snapshot rebuilds as before. Startup deletes the
+// file after reading it, so a crash always rebuilds. Memory-only mode has no
+// snapshot.
 func merkleSnapshotPath(dataDir string) string {
 	if dataDir == "" {
 		return ""

@@ -73,6 +73,30 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if !slices.Equal(m.order, restored.order) {
 		t.Errorf("sync order not restored: %v vs %v", m.order, restored.order)
 	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("snapshot still on disk after restore (stat err %v); a crash would reuse it", err)
+	}
+}
+
+// TestSnapshotRestoreWhenRemoveFails: a snapshot that cannot be removed (its
+// directory is read-only) is still restored; the failure is only logged.
+func TestSnapshotRestoreWhenRemoveFails(t *testing.T) {
+	m, r, s := newSnapshotFixture(t, 10)
+	path := snapshotPath(t)
+	if err := m.SaveSnapshot(path); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+
+	restored := NewWithSnapshot(r, s, "self", 2, time.Second, path)
+	assertSameSyncState(t, m, restored, r.GetReplicaVnodeRanges("self", 2))
 }
 
 // TestSnapshotRestoreDoesNotScan is the point of the feature: the restored
