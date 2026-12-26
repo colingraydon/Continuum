@@ -145,13 +145,13 @@ Content-Type: application/json
 
 {"id": "node1", "address": "node1:8080"}
 ```
-Registers the node in the gossip member list and the ring. Triggers a gossip exchange.
+Registers the node in the gossip member list and the ring. Triggers a gossip exchange. Returns 400 if `id` is the ID of the node serving the request. A node already holds its own entry, and replacing it would cut the node off from the cluster.
 
 **Remove a node**
 ```
 DELETE /nodes/:id
 ```
-Marks the node as dead in the member list and removes it from the ring.
+Marks the node as dead in the member list and removes it from the ring. Returns 400 if `:id` is the ID of the node serving the request. To take a node out of the cluster, shut it down instead.
 
 **List all nodes**
 ```

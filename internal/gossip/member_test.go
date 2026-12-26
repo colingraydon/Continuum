@@ -597,3 +597,47 @@ func TestMergeSkipsInvalidMembers(t *testing.T) {
 		t.Fatal("member with an empty ID was merged")
 	}
 }
+
+// TestAddWithGossipSelfKeepsSelfLive: registering this node's own ID must not
+// swap in a new struct for the self entry. Heartbeats advance ml.self, so a
+// detached stub would freeze the gossiped heartbeat at zero and peers would
+// bury the node.
+func TestAddWithGossipSelfKeepsSelfLive(t *testing.T) {
+	ml := newTestMemberList()
+	ml.AddWithGossip("self", "10.0.0.9", "10.0.0.9:7946")
+	hb := getMember(t, ml, "self").Heartbeat
+
+	ml.IncrementHeartbeat()
+
+	m := getMember(t, ml, "self")
+	if m.Heartbeat != hb+1 || ml.self.Address != "10.0.0.9" || m.GossipAddr != "10.0.0.9:7946" {
+		t.Errorf("self entry detached from ml.self: hb=%d (want %d) addr=%s gossip=%s", m.Heartbeat, hb+1, ml.self.Address, m.GossipAddr)
+	}
+}
+
+// TestRefuteSelfRevivesSelfMarkedDead: a node marked dead by anything other
+// than Leave must refute back to alive once peers spread the claim, instead of
+// gossiping "dead" forever at an ever-higher incarnation.
+func TestRefuteSelfRevivesSelfMarkedDead(t *testing.T) {
+	var events []MemberStatus
+	a := NewMemberList("a", "10.0.0.1", func(m *Member, s MemberStatus) {
+		if m.ID == "a" {
+			events = append(events, s)
+		}
+	})
+	b := NewMemberList("b", "10.0.0.2", nil)
+
+	a.MarkDead("a")
+	a.IncrementHeartbeat()
+	b.Merge(a.GetAll())
+	a.Merge(b.GetAll())
+	a.IncrementHeartbeat()
+	b.Merge(a.GetAll())
+
+	if m := getMember(t, b, "a"); m.Status != MemberAlive || m.Incarnation != 1 {
+		t.Errorf("peer view after refutation: status=%s inc=%d, want alive inc=1", m.Status, m.Incarnation)
+	}
+	if n := len(events); n == 0 || events[n-1] != MemberAlive {
+		t.Errorf("expected a final Alive callback for self, got %v", events)
+	}
+}

@@ -9,6 +9,11 @@ import (
 	"github.com/colingraydon/continuum/internal/ring"
 )
 
+// errSelfNode refuses a POST or DELETE /nodes naming the serving node. The
+// node owns its own member entry; replacing it or marking it dead would cut
+// the node off from the cluster.
+const errSelfNode = "cannot add or remove the node serving this request"
+
 // nodeIDs extracts the IDs of a node slice.
 func nodeIDs(nodes []*ring.Node) []string {
 	ids := make([]string, len(nodes))
@@ -35,6 +40,10 @@ func (h *Handler) AddNode(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "id and address are required", http.StatusBadRequest)
 		return
 	}
+	if body.ID == h.selfID {
+		http.Error(w, errSelfNode, http.StatusBadRequest)
+		return
+	}
 	h.memberList.AddWithGossip(body.ID, body.Address, body.GossipAddress)
 	w.WriteHeader(http.StatusCreated)
 	node := NodeResponse{ID: body.ID, Address: body.Address, Status: "alive"}
@@ -47,6 +56,10 @@ func (h *Handler) RemoveNode(w http.ResponseWriter, req *http.Request) {
 	id := strings.TrimPrefix(req.URL.Path, "/nodes/")
 	if id == "" {
 		http.Error(w, "node id is required", http.StatusBadRequest)
+		return
+	}
+	if id == h.selfID {
+		http.Error(w, errSelfNode, http.StatusBadRequest)
 		return
 	}
 	h.memberList.MarkDead(id)

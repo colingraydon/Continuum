@@ -36,6 +36,9 @@ func newNamedTestServerQ(t *testing.T, selfID string, rf, wq, rq int) *httptest.
 	s := store.New()
 	srv := httptest.NewServer(NewServer(r, ml, s, HandlerConfig{SelfID: selfID, ReplicationFactor: rf, WriteQuorum: wq, ReadQuorum: rq, ReplicaTimeout: time.Second}, nil))
 	t.Cleanup(func() { srv.Close() })
+	// Put self on its own ring at its real address, as main.go does. POST
+	// /nodes refuses the node's own ID.
+	ml.Add(selfID, serverAddress(srv))
 	return srv
 }
 
@@ -377,11 +380,6 @@ func TestE2EGossipMembershipPropagates(t *testing.T) {
 // returns on the same node.
 func TestE2EWriteAndRead(t *testing.T) {
 	srv := newNamedTestServer(t, "node1")
-	addr := serverAddress(srv)
-
-	// Register self so GET /keys/:key resolves to this node.
-	r := postNode(t, fmt.Sprintf("%s/nodes", srv.URL), fmt.Sprintf(`{"id": "node1", "address": "%s"}`, addr))
-	defer r.Body.Close()
 
 	body := `{"value": "hello"}`
 	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/keys/mykey", srv.URL), bytes.NewBufferString(body))
@@ -523,10 +521,7 @@ func TestE2EQuorumWriteSuccess(t *testing.T) {
 // replica is unreachable and quorum cannot be met.
 func TestE2EQuorumWriteFailure(t *testing.T) {
 	srv := newNamedTestServerQ(t, "node1", 2, 2, 1)
-	addr1 := serverAddress(srv)
 
-	r1 := postNode(t, fmt.Sprintf("%s/nodes", srv.URL), fmt.Sprintf(`{"id": "node1", "address": "%s"}`, addr1))
-	defer r1.Body.Close()
 	// Register a second node that is unreachable.
 	r2 := postNode(t, fmt.Sprintf("%s/nodes", srv.URL), `{"id": "node2", "address": "localhost:19999"}`)
 	defer r2.Body.Close()
@@ -638,6 +633,7 @@ func newHintTestNode(t *testing.T, selfID string, hs *hintstore.HintStore) (*htt
 	s := store.New()
 	h := NewHandler(r, ml, s, HandlerConfig{SelfID: selfID, ReplicationFactor: 3, WriteQuorum: 2, ReadQuorum: 2, ReplicaTimeout: time.Second}, hs)
 	srv := httptest.NewServer(newMux(h))
+	ml.Add(selfID, serverAddress(srv)) // self on its own ring, as main.go does
 	t.Cleanup(func() { srv.Close() })
 	return srv, h
 }
@@ -991,6 +987,9 @@ func meshNodes(t *testing.T, nodes map[string]*httptest.Server) {
 	t.Helper()
 	for _, srv := range nodes {
 		for id, s := range nodes {
+			if s == srv {
+				continue // each server already holds itself
+			}
 			resp := postNode(t, srv.URL+"/nodes", fmt.Sprintf(`{"id": %q, "address": %q}`, id, serverAddress(s)))
 			resp.Body.Close()
 		}

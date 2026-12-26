@@ -243,11 +243,13 @@ func supersedes(incoming, existing *Member) bool {
 // dead claim about it. In either case the node advances its incarnation just
 // past the stale value and keeps asserting Alive, so its next gossip round
 // supersedes the stale entry within a round or two instead of waiting to
-// out-count a pre-crash heartbeat. A node that has called Leave does not
-// refute. Must be called with ml.mu held.
-func (ml *MemberList) refuteSelf(incoming *Member) {
+// out-count a pre-crash heartbeat. If self was marked non-alive locally (a
+// MarkDead naming this node), refuting also sets it back to alive and returns
+// the Alive event for the caller to fire after unlocking. A node that has
+// called Leave does not refute. Must be called with ml.mu held.
+func (ml *MemberList) refuteSelf(incoming *Member) []memberEvent {
 	if ml.leaving {
-		return
+		return nil
 	}
 	switch {
 	case incoming.Incarnation > ml.self.Incarnation:
@@ -255,9 +257,15 @@ func (ml *MemberList) refuteSelf(incoming *Member) {
 	case incoming.Incarnation == ml.self.Incarnation && incoming.Status != MemberAlive:
 		ml.self.Incarnation++
 	default:
-		return
+		return nil
 	}
 	ml.self.UpdatedAt = time.Now()
+	if ml.self.Status == MemberAlive {
+		return nil
+	}
+	ml.self.Status = MemberAlive
+	cp := *ml.self
+	return []memberEvent{{&cp, MemberAlive}}
 }
 
 func (ml *MemberList) Merge(incoming []*Member) {
@@ -270,7 +278,7 @@ func (ml *MemberList) Merge(incoming []*Member) {
 			continue // see validMembers: callers hand Merge decoded network input
 		}
 		if m.ID == ml.self.ID {
-			ml.refuteSelf(m)
+			events = append(events, ml.refuteSelf(m)...)
 			continue
 		}
 		existing, ok := ml.members[m.ID]
@@ -417,8 +425,14 @@ func (ml *MemberList) Add(id, address string) {
 // the node is dead at incarnation N would evict it again on the next round).
 // One past is enough to win without racing the node's own refutation, since
 // only the node itself advances its incarnation further.
+//
+// Registering this node's own ID updates ml.self in place; see addSelf.
 func (ml *MemberList) AddWithGossip(id, address, gossipAddr string) {
 	ml.mu.Lock()
+	if id == ml.self.ID {
+		ml.addSelf(address, gossipAddr)
+		return
+	}
 	incarnation := uint64(0)
 	if existing, ok := ml.members[id]; ok {
 		incarnation = existing.Incarnation
@@ -446,6 +460,27 @@ func (ml *MemberList) AddWithGossip(id, address, gossipAddr string) {
 	if onChange != nil {
 		onChange(m, MemberAlive)
 	}
+}
+
+// addSelf is AddWithGossip for this node's own ID. The self entry must stay
+// the struct ml.self points at: heartbeats and refutation advance ml.self, so
+// a replacement stub would be gossiped frozen at heartbeat zero and peers
+// would bury the node. It updates the addresses in place, bumps the heartbeat
+// so the change propagates, and fires Alive so the ring learns the address.
+// Status, incarnation and the rest are left to the node's own gossip. Called
+// with ml.mu held; releases it.
+func (ml *MemberList) addSelf(address, gossipAddr string) {
+	ml.self.Address = address
+	if gossipAddr != "" {
+		ml.self.GossipAddr = gossipAddr
+	}
+	ml.self.Heartbeat++
+	ml.self.UpdatedAt = time.Now()
+	cp := *ml.self
+	onChange := ml.onChange
+	ml.mu.Unlock()
+
+	fire(onChange, []memberEvent{{&cp, MemberAlive}})
 }
 
 // Get returns a snapshot copy of the member with the given id. See GetAll
