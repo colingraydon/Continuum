@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -129,7 +131,7 @@ func TestBootstrap_PullsFromSources(t *testing.T) {
 	existHandler.store.Put(migrKey, "migrated-value",
 		store.VectorClockVersion{Clocks: map[string]uint64{"existing": 1}})
 
-	joinHandler.Bootstrap()
+	mustBootstrap(t, joinHandler)
 
 	entry, ok, _ := joinHandler.store.Get(migrKey)
 	if !ok {
@@ -305,7 +307,7 @@ func TestE2EMigrationOnJoin(t *testing.T) {
 	existHandler.store.Put(migrKey, "original",
 		store.VectorClockVersion{Clocks: map[string]uint64{"existing": 1}})
 
-	joinHandler.Bootstrap()
+	mustBootstrap(t, joinHandler)
 
 	entry, ok, _ := joinHandler.store.Get(migrKey)
 	if !ok {
@@ -458,7 +460,7 @@ func TestBootstrap_PullsTombstoneFromSource(t *testing.T) {
 	}
 
 	existHandler.store.Delete(tombKey, store.VectorClockVersion{Clocks: map[string]uint64{"existing": 1}})
-	joinHandler.Bootstrap()
+	mustBootstrap(t, joinHandler)
 
 	entry, ok, _ := joinHandler.store.Get(tombKey)
 	if !ok {
@@ -481,7 +483,124 @@ func TestBootstrap_PullError(t *testing.T) {
 	r.AddNode("existing", deadAddr)
 	r.AddNode("joining", "127.0.0.1:0")
 
-	h.Bootstrap() // logs errors, must not panic
+	shortBootstrapRetry(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := h.Bootstrap(ctx); err == nil {
+		t.Fatal("Bootstrap must report failure when a source stays unreachable until ctx ends")
+	}
+}
+
+func mustBootstrap(t *testing.T, h *Handler) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.Bootstrap(ctx); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+}
+
+// shortBootstrapRetry makes failed-range retries fast for the test.
+func shortBootstrapRetry(t *testing.T) {
+	t.Helper()
+	oldMin, oldMax := bootstrapRetryMin, bootstrapRetryMax
+	bootstrapRetryMin, bootstrapRetryMax = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { bootstrapRetryMin, bootstrapRetryMax = oldMin, oldMax })
+}
+
+// keyInPrimaryRange returns a key that falls in one of id's primary ranges.
+func keyInPrimaryRange(t *testing.T, r *ring.Ring, id string) string {
+	t.Helper()
+	ranges := r.GetPrimaryVnodeRanges(id)
+	for i := 0; i < 1000; i++ {
+		k := fmt.Sprintf("join-%d", i)
+		for _, vr := range ranges {
+			if vr.Contains(merkle.HashKey(k)) {
+				return k
+			}
+		}
+	}
+	t.Fatalf("no key found in %s's primary ranges", id)
+	return ""
+}
+
+// failFirst serves 503 with a well-formed empty JSON body for the first n
+// bucket-keys requests, then passes through to next. The JSON body makes the
+// failure visible only through the status code.
+func failFirst(n int, next http.Handler) http.Handler {
+	var mu sync.Mutex
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		fail := r.URL.Path == "/sync/bucket-keys" && n > 0
+		if fail {
+			n--
+		}
+		mu.Unlock()
+		if fail {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"keys":[]}`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// TestBootstrap_PullsHandedOverRange covers #162: a joiner must pull each
+// primary range from the node that held it before the join, retrying a
+// source that fails (even with a JSON error body) instead of leaving
+// bootstrapping with the range empty. At RF=1 the live replica set of the
+// range is the joiner alone, so the old owner must come from the ring
+// without the joiner.
+func TestBootstrap_PullsHandedOverRange(t *testing.T) {
+	cases := []struct {
+		name     string
+		rf       int
+		failures int
+	}{
+		{"rf=1", 1, 0},
+		{"rf=2 transient 503", 2, 3},
+		{"rf=1 transient 503", 1, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shortBootstrapRetry(t)
+			_, existHandler := newMigrationTestNode(t, "existing", tc.rf, 1, 1)
+			src := httptest.NewServer(failFirst(tc.failures, newMux(existHandler)))
+			t.Cleanup(src.Close)
+			_, joinHandler := newMigrationTestNode(t, "joining", tc.rf, 1, 1)
+			for _, h := range []*Handler{existHandler, joinHandler} {
+				h.ring.AddNode("existing", serverAddress(src))
+				h.ring.AddNode("joining", "127.0.0.1:0")
+			}
+			key := keyInPrimaryRange(t, joinHandler.ring, "joining")
+			existHandler.store.Put(key, "handed-over", store.VectorClockVersion{Clocks: map[string]uint64{"existing": 1}})
+
+			mustBootstrap(t, joinHandler)
+
+			entry, ok, _ := joinHandler.store.Get(key)
+			if !ok || len(entry.Siblings) != 1 || entry.Siblings[0].Value != "handed-over" {
+				t.Fatalf("joiner must hold %q after Bootstrap, got ok=%v %+v", key, ok, entry)
+			}
+		})
+	}
+}
+
+// TestMigFetch_NonOKStatus checks that the bootstrap fetches treat a non-200
+// reply as an error even when its body is valid JSON.
+func TestMigFetch_NonOKStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"keys":[],"entries":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+	_, h := newMigrationTestNode(t, "node1", 1, 1, 1)
+	addr := serverAddress(srv)
+	if _, err := h.migFetchBucketKeys(addr, 1, 0); err == nil {
+		t.Error("migFetchBucketKeys must fail on 404")
+	}
+	if _, err := h.migFetchSyncKeys(addr, []string{"k"}); err == nil {
+		t.Error("migFetchSyncKeys must fail on 404")
+	}
 }
 
 func TestMigFetchBucketKeys_HTTPError(t *testing.T) {
