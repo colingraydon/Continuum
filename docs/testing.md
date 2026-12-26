@@ -158,8 +158,15 @@ Every push and PR to `main` runs these jobs (see `.github/workflows/ci.yml`):
 - test: `go vet` + `go test` with coverage uploaded to Codecov
 - e2e-integration: layer 4
 - fault-injection: layer 5
+- simulation: layer 6, run twice with a wider seed sweep
+- spec: TLA+ model checking plus trace conformance
 - lint: golangci-lint
-- docker: image build, gated on the jobs above
+- vulncheck: govulncheck over the module and its standard library
+- docker: image build and Trivy scan, gated on test, e2e-integration,
+  fault-injection and lint
+
+Coverage gates, the benchmark regression guard, and which jobs block a merge
+are covered in [Operations](operations.md#ci-pipeline).
 
 CodeQL runs as a separate scheduled workflow. Dependabot keeps dependencies
 fresh with auto-merged patch/minor PRs.
