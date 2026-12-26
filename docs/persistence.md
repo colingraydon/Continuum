@@ -158,6 +158,8 @@ Why the heartbeat. The gate first measured from `last_clean_shutdown` alone, whi
 
 Why the margin. Measuring from the clean shutdown always overstated downtime, so it covered one case that an exact measure does not. A tombstone written just before a crash may not have reached this node yet. If the node then stays down until peers GC that tombstone, it comes back without it. Firing an hour early keeps that safe as long as a live replica receives a tombstone within an hour of its write, which is far above the 30-second anti-entropy interval.
 
+Configuring the window. `TOMBSTONE_GC_TTL_MS` sets `gcTTL` (default 24 h, minimum 1 h). Anti-entropy GC, compaction and this gate all use the same value, and it must be the same on every node: a node with a shorter window purges tombstones that a node with a longer one still expects peers to hold. The 1-hour minimum keeps the margin (`gcTTL/24`) well above the one-minute heartbeat. `HINT_TTL_MS` must be shorter than the window, or startup fails. A hint holds a write made before it was buffered, so a hint that outlived the window could reach a replica after the replica purged a newer tombstone for that key, and the old value would come back.
+
 What the heartbeat does not cover. A node that keeps running but is partitioned from its peers for longer than `gcTTL` keeps heartbeating, so the gate does not fire for it. That gap is not new: the gate only ever ran at startup, so it never covered a node that did not restart.
 
 Trade-off: a node down longer than `gcTTL` discards its *entire* local dataset. Cassandra has the same risk when `nodetool repair` is forgotten. We just fail closed automatically instead of resurrecting.

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/colingraydon/continuum/api"
+	"github.com/colingraydon/continuum/internal/antientropy"
 	"github.com/colingraydon/continuum/internal/gossip"
+	"github.com/colingraydon/continuum/internal/store"
 	"github.com/colingraydon/continuum/internal/tlsconf"
 	"github.com/colingraydon/continuum/tests/harness"
 )
@@ -433,4 +437,88 @@ func TestLoadConfig_GossipKey(t *testing.T) {
 	if keys := loadConfig().gossipKeys; keys != nil {
 		t.Fatalf("empty GOSSIP_KEY parsed to %d keys, want none", len(keys))
 	}
+}
+
+func TestValidateSafetyWindows(t *testing.T) {
+	cases := []struct {
+		name           string
+		gcTTL, hintTTL time.Duration
+		wantErr        bool
+	}{
+		{"defaults", 24 * time.Hour, time.Hour, false},
+		{"shortest window", time.Hour, 30 * time.Minute, false},
+		{"window below minimum", 59 * time.Minute, time.Minute, true},
+		{"hint TTL equals window", 2 * time.Hour, 2 * time.Hour, true},
+		{"hint TTL outlives window", 2 * time.Hour, 3 * time.Hour, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateSafetyWindows(tc.gcTTL, tc.hintTTL); (err != nil) != tc.wantErr {
+				t.Errorf("validateSafetyWindows(%v, %v) = %v, wantErr %v", tc.gcTTL, tc.hintTTL, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_SafetyWindows(t *testing.T) {
+	// Defaults: the anti-entropy GC window, a 1h hint TTL, 10,000 hints.
+	t.Setenv("TOMBSTONE_GC_TTL_MS", "")
+	t.Setenv("HINT_TTL_MS", "")
+	t.Setenv("HINT_CAP_PER_NODE", "")
+	cfg := loadConfig()
+	if cfg.gcTTL != antientropy.GCTTL || cfg.hintTTL != time.Hour || cfg.hintCapPerNode != 10_000 {
+		t.Errorf("defaults = gc %v, hint %v, cap %d; want %v, 1h, 10000", cfg.gcTTL, cfg.hintTTL, cfg.hintCapPerNode, antientropy.GCTTL)
+	}
+
+	// Overrides.
+	t.Setenv("TOMBSTONE_GC_TTL_MS", "7200000") // 2h
+	t.Setenv("HINT_TTL_MS", "600000")          // 10m
+	t.Setenv("HINT_CAP_PER_NODE", "500")
+	cfg = loadConfig()
+	if cfg.gcTTL != 2*time.Hour || cfg.hintTTL != 10*time.Minute || cfg.hintCapPerNode != 500 {
+		t.Errorf("overrides = gc %v, hint %v, cap %d; want 2h, 10m, 500", cfg.gcTTL, cfg.hintTTL, cfg.hintCapPerNode)
+	}
+}
+
+func TestCompactFully_UsesConfiguredGCWindow(t *testing.T) {
+	// A flushed tombstone two hours old: the default 24h window keeps it
+	// through compaction, a 1h window drops it.
+	if !tombstoneSurvivesCompaction(t, antientropy.GCTTL) {
+		t.Error("default window: tombstone dropped, want kept")
+	}
+	if tombstoneSurvivesCompaction(t, time.Hour) {
+		t.Error("1h window: tombstone kept, want dropped")
+	}
+}
+
+// tombstoneSurvivesCompaction writes a two-hour-old tombstone into a
+// persistent store, flushes enough tables for a compaction run, compacts
+// under window, and reports whether the tombstone is still there.
+func tombstoneSurvivesCompaction(t *testing.T, window time.Duration) bool {
+	t.Helper()
+	s, p, err := recoverStore(t.TempDir(), "n1", window, 1<<20, 0)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	t.Cleanup(func() { _ = p.finalize() })
+	if err := s.Delete("k", store.VectorClockVersion{Clocks: map[string]uint64{"n1": 1}}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	s.SetTombstoneAge("k", time.Now().Add(-2*time.Hour))
+	for i := 0; i < 4; i++ {
+		if err := s.Put(fmt.Sprintf("pad%d", i), "v", store.VectorClockVersion{Clocks: map[string]uint64{"n1": uint64(i + 2)}}); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		if err := s.Flush(); err != nil {
+			t.Fatalf("flush: %v", err)
+		}
+	}
+
+	compactFully(context.Background(), s, window)
+
+	_, kept, err := s.Get("k")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	return kept
 }
