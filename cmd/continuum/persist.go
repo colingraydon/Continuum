@@ -311,7 +311,7 @@ func (p *persistence) writeMeta(lastClean, lastAlive time.Time) error {
 
 // finalize flushes the memtable to a final SSTable (which truncates covered
 // WAL segments), closes the table readers and the WAL, and updates meta with
-// last_clean_shutdown. Safe to call on a nil receiver — useful for
+// last_clean_shutdown and last_alive. Safe to call on a nil receiver — useful for
 // memory-only mode.
 func (p *persistence) finalize() error {
 	if p == nil {
