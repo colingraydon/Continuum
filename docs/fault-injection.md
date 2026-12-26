@@ -89,6 +89,7 @@ checker verifies that the history is per-key linearizable. See
 | `LinearizableCASAcrossPrimaryFailover` | SIGKILL + restart mid-workload | The paxos round keeps CAS linearizable across the kill and restart; the outage window degrades to retryable 503s, never forks |
 | `LinearizableCASAcrossPartition` | inbound blackhole 6s | The isolated node cannot assemble a majority (quorum denominators include dead members), so its rounds fail closed; history stays linearizable through heal |
 | `RemoteDCOutage_LocalQuorumStaysAvailable` | blackhole a whole DC (3 processes) | `local_quorum` keeps serving from the surviving DC while a cluster-wide quorum 503s; writes accepted during the outage reach the remote DC after heal |
+| `RemoteDCOutage_DefaultConsistencyStaysAvailable` | blackhole a whole DC, with `WRITE_QUORUM`/`READ_QUORUM` unset | Writes and reads with no `?consistency=` keep serving (the multi-DC default is `local_quorum`) while an explicit `quorum` 503s |
 
 ## Findings the harness surfaced
 

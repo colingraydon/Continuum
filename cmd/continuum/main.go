@@ -31,9 +31,12 @@ type config struct {
 	// dcReplication holds per-DC replica targets from REPLICATION_FACTOR_BY_DC.
 	// Nil means single-DC placement driven by replicationFactor alone; when set,
 	// replicationFactor is the sum of its values.
-	dcReplication        map[string]int
-	writeQuorum          int
-	readQuorum           int
+	dcReplication map[string]int
+	writeQuorum   int
+	readQuorum    int
+	// defaultConsistency is the level for key requests that name none; empty
+	// keeps writeQuorum/readQuorum. See resolveDefaultConsistency.
+	defaultConsistency   string
 	selfID               string
 	selfAddress          string
 	httpBindPort         string
@@ -163,6 +166,32 @@ func totalReplicationFactor(factors map[string]int) int {
 	return total
 }
 
+// resolveDefaultConsistency picks the consistency level that key requests
+// without ?consistency= use. level is DEFAULT_CONSISTENCY, and
+// explicitQuorums reports whether WRITE_QUORUM or READ_QUORUM is set.
+//
+// A multi-DC node with nothing set defaults to local_quorum: the cluster-wide
+// majority of the summed RF needs acks from more than one DC, so every default
+// request would wait on the WAN and fail while one DC is down. Explicit
+// WRITE_QUORUM/READ_QUORUM keep their numeric meaning, so a deployment that
+// chose them is unchanged. Setting both kinds is ambiguous and refused.
+// Empty means the numeric quorums apply.
+func resolveDefaultConsistency(level string, multiDC, explicitQuorums bool) (string, error) {
+	if level == "" {
+		if multiDC && !explicitQuorums {
+			return api.MultiDCDefaultConsistency, nil
+		}
+		return "", nil
+	}
+	if explicitQuorums {
+		return "", fmt.Errorf("DEFAULT_CONSISTENCY=%s conflicts with WRITE_QUORUM/READ_QUORUM: set one or the other", level)
+	}
+	if err := api.ValidateDefaultConsistency(level, multiDC); err != nil {
+		return "", fmt.Errorf("DEFAULT_CONSISTENCY: %w", err)
+	}
+	return level, nil
+}
+
 func loadConfig() config {
 	selfDC := getEnvString("SELF_DC", "")
 
@@ -203,6 +232,14 @@ func loadConfig() config {
 	if readQuorum > replicationFactor {
 		log.Fatalf("READ_QUORUM (%d) exceeds REPLICATION_FACTOR (%d): reads will always fail", readQuorum, replicationFactor)
 	}
+	explicitQuorums := getEnvPositiveInt("WRITE_QUORUM", 0) > 0 || getEnvPositiveInt("READ_QUORUM", 0) > 0
+	defaultConsistency, err := resolveDefaultConsistency(getEnvString("DEFAULT_CONSISTENCY", ""), len(dcReplication) > 0, explicitQuorums)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if defaultConsistency != "" {
+		log.Printf("key requests without ?consistency= use %s", defaultConsistency)
+	}
 
 	selfAddress := getEnvString("SELF_ADDRESS", "localhost:8080")
 	var seedNodes []string
@@ -218,6 +255,7 @@ func loadConfig() config {
 		dcReplication:        dcReplication,
 		writeQuorum:          writeQuorum,
 		readQuorum:           readQuorum,
+		defaultConsistency:   defaultConsistency,
 		selfID:               getEnvString("SELF_ID", selfAddress),
 		selfAddress:          selfAddress,
 		httpBindPort:         getEnvString("HTTP_BIND_PORT", ""),

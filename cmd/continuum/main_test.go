@@ -299,6 +299,7 @@ func TestLoadConfig_DCReplicationDrivesReplicationFactor(t *testing.T) {
 	t.Setenv("REPLICATION_FACTOR", "2") // overridden by the table
 	t.Setenv("WRITE_QUORUM", "")
 	t.Setenv("READ_QUORUM", "")
+	t.Setenv("DEFAULT_CONSISTENCY", "")
 
 	cfg := loadConfig()
 
@@ -312,6 +313,10 @@ func TestLoadConfig_DCReplicationDrivesReplicationFactor(t *testing.T) {
 	if cfg.writeQuorum != 4 || cfg.readQuorum != 4 {
 		t.Errorf("quorums = w%d/r%d, want 4/4 for RF 6", cfg.writeQuorum, cfg.readQuorum)
 	}
+	// With no explicit quorum, requests that name no level stay in this DC.
+	if cfg.defaultConsistency != "local_quorum" {
+		t.Errorf("defaultConsistency = %q, want local_quorum on a multi-DC node", cfg.defaultConsistency)
+	}
 }
 
 func TestLoadConfig_NoDCReplicationLeavesFactorAlone(t *testing.T) {
@@ -321,6 +326,7 @@ func TestLoadConfig_NoDCReplicationLeavesFactorAlone(t *testing.T) {
 	t.Setenv("REPLICATION_FACTOR", "3")
 	t.Setenv("WRITE_QUORUM", "")
 	t.Setenv("READ_QUORUM", "")
+	t.Setenv("DEFAULT_CONSISTENCY", "")
 
 	cfg := loadConfig()
 
@@ -329,6 +335,55 @@ func TestLoadConfig_NoDCReplicationLeavesFactorAlone(t *testing.T) {
 	}
 	if cfg.replicationFactor != 3 {
 		t.Errorf("replicationFactor = %d, want 3", cfg.replicationFactor)
+	}
+	if cfg.defaultConsistency != "" {
+		t.Errorf("defaultConsistency = %q, want empty (numeric quorums) on a single-DC node", cfg.defaultConsistency)
+	}
+}
+
+func TestLoadConfig_ExplicitQuorumKeepsNumericDefaultOnMultiDC(t *testing.T) {
+	// A multi-DC deployment that already chose WRITE_QUORUM/READ_QUORUM keeps
+	// them: the local_quorum default applies only when nothing is set.
+	t.Setenv("SELF_DC", "us-east")
+	t.Setenv("REPLICATION_FACTOR_BY_DC", "us-east:3,eu-west:3")
+	t.Setenv("WRITE_QUORUM", "4")
+	t.Setenv("READ_QUORUM", "")
+	t.Setenv("DEFAULT_CONSISTENCY", "")
+
+	cfg := loadConfig()
+
+	if cfg.defaultConsistency != "" || cfg.writeQuorum != 4 {
+		t.Errorf("got defaultConsistency %q, writeQuorum %d; want empty and 4", cfg.defaultConsistency, cfg.writeQuorum)
+	}
+}
+
+func TestResolveDefaultConsistency(t *testing.T) {
+	cases := []struct {
+		name            string
+		level           string
+		multiDC         bool
+		explicitQuorums bool
+		want            string
+		wantErr         bool
+	}{
+		{"single-DC, nothing set", "", false, false, "", false},
+		{"multi-DC, nothing set", "", true, false, "local_quorum", false},
+		{"multi-DC, explicit quorums", "", true, true, "", false},
+		{"multi-DC, opt back to quorum", "quorum", true, false, "quorum", false},
+		{"single-DC, level set", "one", false, false, "one", false},
+		{"level and quorums both set", "quorum", true, true, "", true},
+		{"local level on single-DC", "local_quorum", false, false, "", true},
+		{"serial is GET-only", "serial", true, false, "", true},
+		{"unknown level", "bogus", false, false, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveDefaultConsistency(tc.level, tc.multiDC, tc.explicitQuorums)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("resolveDefaultConsistency(%q, %v, %v) = %q, %v; want %q, wantErr %v",
+					tc.level, tc.multiDC, tc.explicitQuorums, got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }
 

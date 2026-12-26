@@ -84,7 +84,7 @@ PUT /keys/cart?consistency=local_quorum
 GET /keys/lock-owner?consistency=serial
 ```
 
-An unrecognized level returns 400 without any side effect. `serial` on a write is rejected the same way. Writes that want serial semantics use `?cas=true`. If the parameter is absent, the process default applies. Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set. So `all` means "all current replicas", not a hard durability floor (see [Replication](replication.md)). A `serial` read instead requires a true majority of the key's replica set, and without one it fails with a retryable 503. It observes every decided CAS round through majority intersection, and it finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
+An unrecognized level returns 400 without any side effect. `serial` on a write is rejected the same way. Writes that want serial semantics use `?cas=true`. If the parameter is absent, the process default applies: `DEFAULT_CONSISTENCY` if one is in force, otherwise `WRITE_QUORUM`/`READ_QUORUM`. On a multi-DC node with neither quorum set, that default is `local_quorum` (see [Operations](operations.md)). Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set. So `all` means "all current replicas", not a hard durability floor (see [Replication](replication.md)). A `serial` read instead requires a true majority of the key's replica set, and without one it fails with a retryable 503. It observes every decided CAS round through majority intersection, and it finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
 
 **Local consistency levels**
 
