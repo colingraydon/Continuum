@@ -20,7 +20,6 @@ import (
 	"github.com/colingraydon/continuum/internal/antientropy"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
-	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 	"github.com/colingraydon/continuum/internal/tlsconf"
@@ -507,242 +506,45 @@ func compactFully(ctx context.Context, s *store.Store) {
 
 func main() {
 	cfg := loadConfig()
+	n := &node{cfg: cfg, merklePath: merkleSnapshotPath(cfg.dataDir)}
 
 	// Recover persisted state before anything else touches the store. The
 	// downtime gate may discard local data and force a fresh bootstrap; the
 	// seed-node bootstrap path below handles that case naturally.
-	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, antientropy.GCTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
-	if err != nil {
-		log.Fatalf("persist: recover failed: %v", err)
-	}
-	api.RegisterBlockCacheMetrics(s.BlockCacheStats)
-
-	r := ring.NewRing(cfg.replicas)
-	// Install per-DC targets before any node joins the ring, so the very first
-	// placement already reflects them.
-	if len(cfg.dcReplication) > 0 {
-		r.SetDCReplication(cfg.dcReplication)
-		log.Printf("multi-DC placement: %v (total RF %d)", cfg.dcReplication, cfg.replicationFactor)
-	}
-	r.SetUpdateCallback(func(nodeCount, vnodeCount int) {
-		api.UpdateRingMetrics(nodeCount, vnodeCount)
-	})
-
-	hs := openHintStore(cfg.dataDir)
+	n.store, n.persist = mustRecoverStore(cfg)
+	r := newRing(cfg)
+	n.hints = openHintStore(cfg.dataDir)
 
 	var hptr atomic.Pointer[api.Handler]
-
-	ml := gossip.NewMemberList(cfg.selfID, cfg.selfAddress, makeMemberChangeCallback(r, &hptr))
-	applySelfMetadata(ml, cfg)
-	if cfg.dataDir != "" {
-		restorePersistedIncarnation(cfg.dataDir, ml)
-	}
-
-	r.SetHealthFilter(func(id string) bool {
-		m, ok := ml.Get(id)
-		return ok && m.Status == gossip.MemberAlive
-	})
-
-	transport, err := gossip.NewTransport(cfg.gossipPort)
-	if err != nil {
-		log.Fatalf("failed to create gossip transport: %v", err)
-	}
-	transport.SetKeys(cfg.gossipKeys)
-
-	g := gossip.NewGossiper(cfg.selfID, cfg.gossipPort, ml, transport)
+	n.members = newMemberList(cfg, r, &hptr)
+	n.gossiper = gossip.NewGossiper(cfg.selfID, cfg.gossipPort, n.members, openGossipTransport(cfg))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	g.Start(ctx)
-
-	// Mark self as bootstrapping before the gossip exchange so peers exclude
-	// us from read replica sets (and paxos quorums) until data migration is
-	// complete. Two triggers: a configured seed join, and a downtime-gate
-	// discard — a wiped rejoiner still holds its paxos promises but its store
-	// can no longer vouch for the keys it replicates (finding #10).
-	discarded := persist != nil && persist.discardedData
-	if len(cfg.seedNodes) > 0 || discarded {
-		ml.SetBootstrapping(cfg.selfID, true)
-	}
-	if len(cfg.seedNodes) > 0 {
-		log.Printf("bootstrapping from seed nodes: %v", cfg.seedNodes)
-		g.Bootstrap(cfg.seedNodes)
-	}
+	n.gossiper.Start(ctx)
+	discarded := n.persist != nil && n.persist.discardedData
+	n.beginBootstrap(discarded)
 
 	// add self to ring
 	r.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, cfg.selfDC, cfg.selfZone, cfg.selfWeight)
+	httpPort := advertisedPort(cfg.selfAddress)
 
-	_, httpPort, err := net.SplitHostPort(cfg.selfAddress)
-	if err != nil {
-		log.Fatalf("invalid SELF_ADDRESS %q: %v", cfg.selfAddress, err)
-	}
-
-	// With persistence enabled, a clean restart restores the Merkle trees from
-	// the shutdown snapshot instead of rescanning every table; a crash (WAL
-	// tail replayed past the snapshot) or missing snapshot rebuilds as before.
-	merklePath := ""
-	if cfg.dataDir != "" {
-		merklePath = filepath.Join(cfg.dataDir, "merkle.json")
-	}
 	serverTLS, clientTLS, err := loadNodeTLS(cfg.tls)
 	if err != nil {
 		log.Fatalf("tls: %v", err)
 	}
-	ae := antientropy.NewWithSnapshot(r, s, cfg.selfID, cfg.replicationFactor, cfg.replicaTimeout, merklePath)
-	if clientTLS != nil {
-		ae.SetTLS(clientTLS)
-	}
-	ae.SetSyncInterval(cfg.syncInterval)
-	ae.SetSelfDC(cfg.selfDC)
-	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
-	s.SetOnUpdate(ae.Update)
-	s.SetOnEvict(ae.RemoveFromTrees)
-	ae.Start(ctx)
+	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath)
+	n.startHandler(r, clientTLS)
+	hptr.Store(n.handler)
 
-	h := api.NewHandler(r, ml, s, api.HandlerConfig{
-		SelfID:                cfg.selfID,
-		SelfDC:                cfg.selfDC,
-		ReplicationFactor:     cfg.replicationFactor,
-		WriteQuorum:           cfg.writeQuorum,
-		ReadQuorum:            cfg.readQuorum,
-		ReplicaTimeout:        cfg.replicaTimeout,
-		CrossDCReplicaTimeout: cfg.crossDCReplicaTimeout,
-		MaxBodyBytes:          cfg.maxBodyBytes,
-		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
-		TLS:                   clientTLS,
-		RequirePeerCert:       cfg.tls.RequirePeer,
-	}, hs)
-	// Serve anti-entropy sync state from the manager's incrementally-maintained
-	// Merkle trees instead of rescanning the store on every sync request.
-	h.SetSyncTreeProvider(ae)
-	// Dropped hints mean writes that will not reach a replica by the hint path.
-	// Escalate them to a targeted anti-entropy pass rather than leaving the
-	// background cycle to rediscover the divergence on its own schedule.
-	h.SetResyncTrigger(ae)
-	if hs != nil {
-		hs.SetLossHandler(h.OnHintLoss)
-	}
-
-	// With persistence enabled, paxos promises for conditional writes must
-	// survive a crash: an acceptor that forgets a promise can let two
-	// majorities accept conflicting values. Memory-only mode keeps an
-	// in-memory acceptor, matching the store's durability.
-	acceptor := paxos.NewAcceptor()
-	if cfg.dataDir != "" {
-		a, err := paxos.OpenAcceptor(filepath.Join(cfg.dataDir, "paxos"))
-		if err != nil {
-			log.Fatalf("paxos: open acceptor log: %v", err)
-		}
-		acceptor = a
-	}
-	h.SetPaxosAcceptor(acceptor)
-	hptr.Store(h)
-
-	go runHintExpiry(ctx, hs)
-	go runHintDelivery(ctx, h, cfg.hintDeliveryInterval)
-
-	// Background compaction only runs when persistence is enabled (otherwise
-	// there are no tables). Joined before finalize so no merge is mid-flight
-	// when the tables are closed.
-	var compactionDone chan struct{}
-	if persist != nil {
-		compactionDone = make(chan struct{})
-		go func() {
-			defer close(compactionDone)
-			runCompaction(ctx, s)
-		}()
-	}
-
-	// HTTP_BIND_PORT lets the listener bind a different port from the one in
-	// the advertised SELF_ADDRESS (e.g. behind NAT, port mapping, or a fault-
-	// injection proxy). Defaults to the advertised port.
-	bindPort := cfg.httpBindPort
-	if bindPort == "" {
-		bindPort = httpPort
-	}
-
-	mux := api.BuildMux(h)
-	srv := newHTTPServer(":"+bindPort, mux, serverTLS)
-
-	go func() {
-		log.Printf("starting server on :%s (gossip on :%s) as %s", bindPort, cfg.gossipPort, cfg.selfID)
-		if err := serve(srv); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server error: %v", err)
-		}
-	}()
-
-	// Repair, then exit bootstrapping. A joiner pulls the primary ranges it
-	// is taking over; a wiped rejoiner pulls its entire replica set, because
-	// it previously vouched for all of it and must not vote in quorums with
-	// absent state. The wiped path may have no seeds configured (the fault
-	// harness re-registers members instead), so it waits for membership
-	// before pulling; a node that stays alone past the grace period has no
-	// one to repair from and serves standalone.
-	switch {
-	case discarded:
-		go func() {
-			if waitForPeers(ctx, ml, wipedRejoinGrace) {
-				h.BootstrapReplicaRanges()
-			} else {
-				log.Printf("migration: no peers within %v after data discard; serving standalone", wipedRejoinGrace)
-			}
-			ml.SetBootstrapping(cfg.selfID, false)
-		}()
-	case len(cfg.seedNodes) > 0:
-		go func() {
-			h.Bootstrap()
-			ml.SetBootstrapping(cfg.selfID, false)
-		}()
-	}
+	go runHintExpiry(ctx, n.hints)
+	go runHintDelivery(ctx, n.handler, cfg.hintDeliveryInterval)
+	n.compactionDone = startCompaction(ctx, n.persist, n.store)
+	n.server = startHTTPServer(cfg, httpPort, n.handler, serverTLS)
+	n.startRepair(ctx, discarded)
 
 	<-ctx.Done()
 	stop()
-	log.Printf("shutdown: pushing keys to successors")
-	h.PushKeysToSuccessors()
-
-	log.Printf("shutdown: notifying peers")
-	g.NotifyDead()
-
-	log.Printf("shutdown: flushing pending hints to alive nodes")
-	h.DeliverPendingHints()
-
-	// Persist remove records from the flush and compact the hint log before exit.
-	if err := hs.Close(); err != nil {
-		log.Printf("shutdown: hintstore close error: %v", err)
-	}
-
-	log.Printf("shutdown: draining in-flight requests")
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer drainCancel()
-	if err := srv.Shutdown(drainCtx); err != nil {
-		log.Printf("shutdown: drain error: %v", err)
-	}
-
-	if compactionDone != nil {
-		log.Printf("shutdown: waiting for in-flight compaction")
-		<-compactionDone
-	}
-
-	log.Printf("shutdown: finalizing persistence")
-	if err := persist.finalize(); err != nil {
-		log.Printf("shutdown: finalize error: %v", err)
-	}
-
-	// Requests are drained, so no paxos phase can be in flight.
-	if err := acceptor.Close(); err != nil {
-		log.Printf("shutdown: paxos acceptor close error: %v", err)
-	}
-
-	// Snapshot the Merkle trees so the next clean start skips the full store
-	// scan. Requests are drained, so the trees and the store's LastSeq are
-	// final. Best-effort: a failure just means the next start rebuilds.
-	if merklePath != "" {
-		if err := ae.SaveSnapshot(merklePath); err != nil {
-			log.Printf("shutdown: merkle snapshot error: %v", err)
-		}
-	}
-
-	g.Stop()
-	log.Printf("shutdown: complete")
+	n.shutdown()
 }
