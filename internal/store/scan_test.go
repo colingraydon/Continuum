@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/internal/sstable"
 )
 
 func mustScan(t *testing.T, s *Store, prefix, after string, limit int) []KeyItem {
@@ -246,4 +249,123 @@ func TestScanEmptyAndLimits(t *testing.T) {
 	if items := mustScan(t, s, "zz-", "", 10); len(items) != 0 {
 		t.Errorf("non-matching prefix returned %v", items)
 	}
+}
+
+// gateReaderAt blocks the first ReadAt after it is armed until released, so a
+// test can run a flush while a scan is inside table IO.
+type gateReaderAt struct {
+	f       *os.File
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gateReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if g.armed.CompareAndSwap(true, false) {
+		close(g.entered)
+		<-g.release
+	}
+	return g.f.ReadAt(p, off)
+}
+
+// A flush that finishes while a scan is reading tables turns the memtable the
+// scan started with into a table the scan never saw. The scan must still see
+// that memtable's writes: here, k/a's tombstone over the table's live value
+// and the new key k/b.
+func TestScanSeesMemtableFlushedMidScan(t *testing.T) {
+	cases := []struct {
+		name  string
+		run   func(s *Store) (any, error)
+		check func(t *testing.T, s *Store, got any)
+	}{
+		{
+			name: "Scan",
+			run:  func(s *Store) (any, error) { return s.Scan("k/", "", 100) },
+			check: func(t *testing.T, _ *Store, got any) {
+				items := got.([]KeyItem)
+				assertKeys(t, items, "k/a", "k/b")
+				if !items[0].Entry.Siblings[0].Deleted {
+					t.Fatalf("k/a = %+v, want the tombstone", items[0].Entry)
+				}
+			},
+		},
+		{
+			name: "KeyHashes",
+			run:  func(s *Store) (any, error) { return s.KeyHashes() },
+			check: func(t *testing.T, s *Store, got any) {
+				want, err := s.KeyHashes() // no flush racing now
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Fatalf("KeyHashes mid-flush = %v, want %v", got, want)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, g := newGatedFlushStore(t)
+			type result struct {
+				v   any
+				err error
+			}
+			done := make(chan result)
+			g.armed.Store(true)
+			go func() {
+				v, err := tc.run(s)
+				done <- result{v, err}
+			}()
+			<-g.entered
+			if err := s.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			close(g.release)
+			res := <-done
+			if res.err != nil {
+				t.Fatal(res.err)
+			}
+			tc.check(t, s, res.v)
+		})
+	}
+}
+
+// newGatedFlushStore returns a store with k/a=v1 in a table read through a
+// gate, and a memtable holding k/a's tombstone and k/b.
+func newGatedFlushStore(t *testing.T) (*Store, *gateReaderAt) {
+	t.Helper()
+	dir := t.TempDir()
+	s := New()
+	if _, err := s.OpenTables(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.SetFlushPolicy(dir, 0)
+	if err := s.Put("k/a", "v1", vclock("n", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(dir, s.tables[0].file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gateReaderAt{f: f, entered: make(chan struct{}), release: make(chan struct{})}
+	r, err := sstable.NewReader(g, fi.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tables[0].r = r
+	if err := s.Delete("k/a", vclock("n", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("k/b", "v", vclock("n", 1)); err != nil {
+		t.Fatal(err)
+	}
+	return s, g
 }

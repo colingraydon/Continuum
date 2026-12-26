@@ -38,8 +38,7 @@ func (s *Store) Scan(prefix, after string, limit int) ([]KeyItem, error) {
 	}
 
 	s.mu.RLock()
-	tables := s.tables
-	frozen := s.frozen
+	tables, frozen, mem := s.tables, s.frozen, s.mem
 	// Hold the table-reader guard across the scan (acquired before releasing
 	// s.mu) so compaction cannot close a reader mid-iteration. Same pattern as
 	// KeyHashes.
@@ -54,8 +53,11 @@ func (s *Store) Scan(prefix, after string, limit int) ([]KeyItem, error) {
 	if frozen != nil {
 		overlayEntries(merged, frozen, prefix, start)
 	}
+	// Overlay the memtable captured with the tables, not s.mem: a flush that
+	// finished during the table IO has moved it into a table this scan does
+	// not have, and s.mem is a newer, partial generation.
 	s.mu.RLock()
-	overlayEntries(merged, s.mem, prefix, start)
+	overlayEntries(merged, mem, prefix, start)
 	s.mu.RUnlock()
 
 	keys := make([]string, 0, len(merged))

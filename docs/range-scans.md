@@ -36,7 +36,12 @@ for each key:
 
 Locking matches `KeyHashes`. The table-reader guard (`tablesRW`) is held across
 table IO so compaction cannot close a reader mid-scan. The store mutex is held
-only for the in-memory overlays.
+only for the in-memory overlays. The scan captures the table list, the frozen
+memtable and the active memtable together, and overlays those exact
+memtables. A flush can finish during the table IO and turn the active memtable
+into a table that the captured list does not have. Overlaying the captured
+memtable keeps its writes in the result. Writes that land in the new memtable
+after that point happened during the scan, so the scan may omit them.
 
 `Scan` results include tombstone-only entries on purpose. The coordinator merge
 below explains why.

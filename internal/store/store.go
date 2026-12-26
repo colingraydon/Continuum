@@ -757,8 +757,7 @@ func (s *Store) SetTombstoneAge(key string, t time.Time) {
 // on-the-fly. Scans every table, so cost is proportional to total data.
 func (s *Store) KeyHashes() (map[string]uint32, error) {
 	s.mu.RLock()
-	tables := s.tables
-	frozen := s.frozen
+	tables, frozen, mem := s.tables, s.frozen, s.mem
 	// Hold the table-reader guard across the scan (acquired before releasing
 	// s.mu) so compaction cannot close a reader mid-iteration. It is released
 	// before the memtable overlay re-acquires s.mu below.
@@ -773,8 +772,9 @@ func (s *Store) KeyHashes() (map[string]uint32, error) {
 	if frozen != nil {
 		overlayHashes(out, frozen)
 	}
+	// The captured memtable, not s.mem: see Scan.
 	s.mu.RLock()
-	overlayHashes(out, s.mem)
+	overlayHashes(out, mem)
 	s.mu.RUnlock()
 	return out, nil
 }
