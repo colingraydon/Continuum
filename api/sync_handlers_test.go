@@ -549,6 +549,41 @@ func TestPushSyncEntriesDominatedEntryDropped(t *testing.T) {
 	}
 }
 
+// TestPeerEntriesSkipEmptyKey pins that an empty key from a peer is dropped
+// before it reaches the store, on both paths that apply peer-supplied
+// entries. The client API rejects "", but /sync/push and migration passed it
+// through, and the sstable writer rejects an empty key, so one such entry
+// wedged every later flush. The rest of the batch must still apply.
+func TestPeerEntriesSkipEmptyKey(t *testing.T) {
+	entries := map[string][]SyncSibling{
+		"":   {{Value: "bad", Clocks: map[string]uint64{"n": 1}}},
+		"ok": {{Value: "good", Clocks: map[string]uint64{"n": 1}}},
+	}
+	apply := map[string]func(t *testing.T, h *Handler){
+		"sync push": func(t *testing.T, h *Handler) {
+			body, _ := json.Marshal(SyncKeysResponse{Entries: entries})
+			w := httptest.NewRecorder()
+			h.PushSyncEntries(w, httptest.NewRequest(http.MethodPost, "/sync/push", bytes.NewReader(body)))
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("push: got %d, want 204", w.Code)
+			}
+		},
+		"migration": func(_ *testing.T, h *Handler) { h.applyEntries(entries) },
+	}
+	for name, run := range apply {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHandler(t)
+			run(t, h)
+			if _, ok, _ := h.store.Get(""); ok {
+				t.Error("empty key reached the store")
+			}
+			if e, ok, _ := h.store.Get("ok"); !ok || e.Siblings[0].Value != "good" {
+				t.Errorf("valid entry in the same batch not applied: ok=%v %+v", ok, e.Siblings)
+			}
+		})
+	}
+}
+
 func TestPushSyncEntriesEmptyBody(t *testing.T) {
 	h := newTestHandler(t)
 	body := `{"entries":{}}`
