@@ -641,3 +641,35 @@ func TestRefuteSelfRevivesSelfMarkedDead(t *testing.T) {
 		t.Errorf("expected a final Alive callback for self, got %v", events)
 	}
 }
+
+// TestMarkDeadIsLocalAndLastsUntilNewerGossip pins what DELETE /nodes/:id
+// does (see docs/api.md): MarkDead is a local verdict, not a cluster-wide
+// removal. It sticks for a node that has stopped gossiping, and a live node
+// undoes it with its next heartbeat.
+func TestMarkDeadIsLocalAndLastsUntilNewerGossip(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		alive bool
+		want  MemberStatus
+	}{
+		{"down node stays removed", false, MemberDead},
+		{"live node comes back", true, MemberAlive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestMemberList()
+			c := NewMemberList("c", "10.0.0.3", nil)
+			c.IncrementHeartbeat()
+			a.Merge(c.GetAll())
+
+			a.MarkDead("c")
+			if tc.alive {
+				c.IncrementHeartbeat()
+			}
+			a.Merge(c.GetAll())
+
+			if m := getMember(t, a, "c"); m.Status != tc.want {
+				t.Errorf("got %s, want %s", m.Status, tc.want)
+			}
+		})
+	}
+}

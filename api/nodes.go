@@ -52,6 +52,10 @@ func (h *Handler) AddNode(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// RemoveNode marks a node dead in this node's member list. The verdict is
+// local and is not a removal record: a node that is still running supersedes
+// it with its next heartbeat. It is meant for clearing a node that is already
+// down; a running node leaves the cluster by shutting down (Gossiper.NotifyDead).
 func (h *Handler) RemoveNode(w http.ResponseWriter, req *http.Request) {
 	id := strings.TrimPrefix(req.URL.Path, "/nodes/")
 	if id == "" {
