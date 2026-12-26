@@ -27,6 +27,7 @@ Common targets (full list in [`docs/operations.md`](docs/operations.md)):
 | `make test` | Unit + integration tests |
 | `make test-race` | Same, under the race detector |
 | `make lint` | `golangci-lint` |
+| `make vulncheck` | `govulncheck` over the module and the toolchain's standard library |
 | `make workflow-lint` | `actionlint` over `.github/workflows` |
 | `make spec` | Model-check the TLA+ specification (needs a JDK) |
 | `make spec-trace` | Replay a recorded cluster execution against the spec |
@@ -34,6 +35,7 @@ Common targets (full list in [`docs/operations.md`](docs/operations.md)):
 | `make e2e` | In-process cluster tests |
 | `make fault` | Process-based fault-injection suite (kills, hangs, partitions, packet loss) |
 | `make sim` / `make sim-race` | Seeded in-process cluster simulation |
+| `make fuzz` | Run every fuzz target for `FUZZTIME` (default 60s) |
 | `make coverage` | HTML coverage report |
 | `make bench-ci` | The benchmark subset the CI regression gate uses |
 
@@ -50,6 +52,8 @@ them here saves a round trip:
 - [ ] `make fault` and/or `make sim` when the change touches replication,
       consistency, gossip, or membership — the behavior these harnesses exist to
       protect
+- [ ] A fuzz target (and `make fuzz`) when you add or change a decoder for
+      bytes from disk or the network — see [Testing](docs/testing.md)
 - [ ] Tests added for new logic; coverage stays high. CI enforces two floors:
       90% project-wide (`coverage-gate`) and 80% on the diff
       (`patch-coverage`) - run `make patch-coverage` to see the latter locally,
@@ -58,7 +62,8 @@ them here saves a round trip:
 
 CI additionally runs `go vet`, the full test suite with coverage, e2e, fault
 injection, the seeded cluster simulation (twice, with a wider seed sweep),
-CodeQL, `actionlint` over the workflow files, diff-coverage and project-coverage
+CodeQL, `govulncheck`, a Trivy scan of the Docker image, `actionlint` over the
+workflow files, diff-coverage and project-coverage
 gates, TLA+ model checking plus trace conformance, a benchmark regression guard
 (fails on >20% significant regressions), and a `mkdocs --strict` docs build.
 SonarCloud flags functions whose **cognitive complexity exceeds 15** — keep new
