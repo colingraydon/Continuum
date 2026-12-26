@@ -188,9 +188,9 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		readQuorum:           cfg.ReadQuorum,
 		defaultConsistency:   cfg.DefaultConsistency,
 		startTime:            time.Now(),
-		replicaClient:        &http.Client{Timeout: cfg.ReplicaTimeout, Transport: transport},
-		crossDCClient:        &http.Client{Timeout: crossDCTimeout(cfg), Transport: transport},
-		casClient:            &http.Client{Timeout: 2 * cfg.ReplicaTimeout, Transport: transport},
+		replicaClient:        nodeClient(cfg.ReplicaTimeout, transport),
+		crossDCClient:        nodeClient(crossDCTimeout(cfg), transport),
+		casClient:            nodeClient(2*cfg.ReplicaTimeout, transport),
 		acceptor:             paxos.NewAcceptor(),
 		scheme:               NodeScheme(cfg.TLS),
 		requirePeerCert:      cfg.RequirePeerCert,
@@ -199,6 +199,20 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		metricsHandler:       cfg.MetricsHandler,
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
 		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
+	}
+}
+
+// nodeClient builds a client for node-to-node requests. It never follows
+// redirects: a peer has no reason to send one, and following it resends the
+// same method and body to another path, so a sub-write would land on a
+// different key while its ack still counted toward quorum.
+func nodeClient(timeout time.Duration, transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 

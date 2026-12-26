@@ -963,6 +963,29 @@ func TestE2EReplicaPathsPreserveKeysWithURLMetacharacters(t *testing.T) {
 	}
 }
 
+// TestE2EReplicaPathsPreserveDotSegmentKeys pins that keys with "..", "."
+// or empty path segments reach the replica intact. Built with "/" left
+// unescaped, "x/../victim" went out as /keys/x/../victim; the replica's mux
+// 307-redirected to the cleaned /keys/victim, the client followed it with the
+// same method and body, and the ack counted toward W while "victim" was
+// clobbered. "a//b" landed on "a/b" the same way.
+func TestE2EReplicaPathsPreserveDotSegmentKeys(t *testing.T) {
+	srv1 := newNamedTestServerQ(t, "node1", 2, 2, 2)
+	srv2 := newNamedTestServerQ(t, "node2", 2, 2, 2)
+	meshNodes(t, map[string]*httptest.Server{"node1": srv1, "node2": srv2})
+
+	for _, key := range []string{"x/../victim", "a//b", "./c", "d/.", "e/", "%", "?", "#"} {
+		assertKeyRoundTrips(t, srv1, srv2, key)
+	}
+
+	// The cleaned keys the redirects used to hit must stay untouched.
+	for _, stray := range []string{"victim", "a/b", "c", "d"} {
+		if nr := localEntry(t, srv2.URL, stray); nr.Value != "" || nr.Deleted {
+			t.Errorf("stray write landed on %q: %+v", stray, nr)
+		}
+	}
+}
+
 // meshNodes registers every node with every other node's ring.
 func meshNodes(t *testing.T, nodes map[string]*httptest.Server) {
 	t.Helper()

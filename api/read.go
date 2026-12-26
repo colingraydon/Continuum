@@ -242,10 +242,13 @@ func (h *Handler) GetNode(w http.ResponseWriter, req *http.Request) {
 // the decoded path the client sent, so it must be escaped again on the way
 // out: concatenated raw, a "?" or "#" in it ends the path early and the
 // replica stores the write under a truncated key (an ack that counts toward
-// quorum for the wrong key), and a "%" fails to parse at all. "/" is left
-// as-is, which the replica's TrimPrefix reads back unchanged.
+// quorum for the wrong key), and a "%" fails to parse at all. "/" is
+// escaped too: left raw, a key like "x/../victim" or "a//b" goes out as a
+// path the replica's mux cleans and redirects to a different key. As
+// "%2F" the mux matches the path as sent, and the replica's decoded
+// req.URL.Path gives back the exact key.
 func (h *Handler) replicaKeyURL(address, key string) string {
-	u := url.URL{Scheme: h.scheme, Host: address, Path: keysPrefix + key}
+	u := url.URL{Scheme: h.scheme, Host: address, Path: keysPrefix + key, RawPath: keysPrefix + url.PathEscape(key)}
 	return u.String()
 }
 

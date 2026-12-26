@@ -31,6 +31,8 @@ Content-Type: application/json
 ```
 Returns 204 with an `X-Session-Clock` response header. The header carries the write's resulting vector clock as a JSON object. The write fans out to the replica set. An optional `clocks` field carries an existing vector clock forward. If the field is omitted, the receiving node's clock is used as the base.
 
+The key is the URL-decoded path after `/keys/`, taken as-is. To keep `/`, `?`, `#` or `%` in a key, percent-encode it (for example `x%2F..%2Fy` for the key `x/../y`). Replica sub-requests re-encode the key the same way, so every replica stores the exact key the client sent.
+
 **Read a value**
 ```
 GET /keys/:key
