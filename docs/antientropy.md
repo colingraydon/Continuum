@@ -49,7 +49,7 @@ Every 5 minutes, `GCTombstones` runs on the store. An entry is eligible for GC i
 
 Eligible entries are purged from the store and removed from the primary's Merkle trees via the `onEvict` callback.
 
-The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-second interval × 2,880 ≈ 24 hours) for tombstones to propagate to all live replicas before GC runs.
+Each sync tick covers only one primary vnode, so the headroom is best counted in full passes over the keyspace, not in ticks. A full pass takes `primary vnodes × SYNC_INTERVAL_MS`: 75 minutes for a node that is primary for 150 vnodes at the 30-second default. The 24-hour TTL therefore allows about 19 full passes for a tombstone to reach every live replica before GC runs. A replica in another data center is synced only every 4th tick by default (`CROSS_DC_SYNC_EVERY`), so it gets about 4.
 
 When anti-entropy copies a tombstone, it sends the time the tombstone was written (`tomb_at` on the sync payload), and the receiver keeps that time instead of starting a new window. Without it, a replica that had already purged the tombstone could pull it back from a slower peer with a fresh 24 hours, then hand it back after that peer purged, so the two would pass it around forever. A node that predates the field omits it, and the receiver then uses its own clock, as before. After a crash, a tombstone replayed from the WAL uses the local apply time again. That only delays its GC.
 
@@ -91,7 +91,7 @@ The choice: purge tombstones after `GCTTL` (24 hours), relying on anti-entropy c
 
 With per-replica confirmation tracking, the primary would record which replicas have acknowledged a tombstone and purge it only when all live replicas have confirmed receipt. This is strictly safer, because it has no resurrection risk. But it requires the primary to persist ack state, handle replica churn (nodes joining mid-tracking), and define what "all replicas" means dynamically.
 
-Bidirectional sync makes the TTL approach viable. On every sync round, the primary pushes tombstones to replicas, not just pulling from them. So a tombstone written on any node propagates outward within a few sync cycles, regardless of whether the replica ever initiates contact. 2,880 sync cycles of headroom before GC is more than enough for any live replica to receive the tombstone.
+Bidirectional sync makes the TTL approach viable. On every sync round, the primary pushes tombstones to replicas, not just pulling from them. So a tombstone written on any node propagates outward within a few sync cycles, regardless of whether the replica ever initiates contact. About 19 full passes of headroom before GC (see [Tombstone GC](#tombstone-gc)) is more than enough for any live replica to receive the tombstone.
 
 The tradeoff: a node partitioned (or shut down) for longer than `GCTTL` would risk resurrecting GC'd tombstones if it rejoined with stale live values. With persistence enabled, the recovery driver enforces a max-downtime invariant. Such a node refuses to load its local data and re-bootstraps from peers instead. The trade is that any writes it accepted that hadn't reached quorum are lost. Cassandra accepts the same risk with `gc_grace_seconds`.
 

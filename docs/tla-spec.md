@@ -128,9 +128,9 @@ seconds.
 
 **Guard 1: reachable replicas have converged.** A tombstone is collected only
 once every reachable node holds it or something newer. The TTL buys this
-headroom. With a 24h GC TTL and a 30s sync interval,
-[anti-entropy](antientropy.md) counts ~2,880 sync cycles of headroom for the
-tombstone to reach every live replica.
+headroom. With a 24h GC TTL, a 30s sync interval and 150 primary vnodes,
+[anti-entropy](antientropy.md) counts about 19 full passes over the keyspace
+for the tombstone to reach every live replica.
 
 The first version of this spec left that guard out, on the assumption that the
 downtime gate carried the whole argument. TLC produced a six-step
