@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -278,7 +279,9 @@ func TestBootstrapReplicaRangesPullsFromReplicas(t *testing.T) {
 	peerHandler.store.Put("replicated", "peer-value",
 		store.VectorClockVersion{Clocks: map[string]uint64{"peer": 1}})
 
-	wipedHandler.BootstrapReplicaRanges()
+	if err := wipedHandler.BootstrapReplicaRanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	entry, ok, _ := wipedHandler.store.Get("replicated")
 	if !ok || len(entry.Siblings) != 1 || entry.Siblings[0].Value != "peer-value" {

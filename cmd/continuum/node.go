@@ -303,25 +303,68 @@ func startHTTPServer(cfg config, httpPort string, h *api.Handler, serverTLS *tls
 // pulling; a node that stays alone past the grace period has no one to
 // repair from and serves standalone. Either way, local data is valid once
 // bootstrapping ends, so the alive heartbeat starts then.
+//
+// A joiner also waits for a peer before pulling: with only itself on the
+// ring every range's source list is empty, and it would leave bootstrapping
+// holding nothing. While it waits it resends the bootstrap datagram, since
+// the first one (sent by beginBootstrap) may be lost or answered late. If a
+// pull fails, Bootstrap retries until it succeeds or shutdown begins; on
+// shutdown the node stays bootstrapping, so peers never evict ranges it did
+// not receive.
 func (n *node) startRepair(ctx context.Context, discarded bool) {
-	ml, h, selfID, p := n.members, n.handler, n.cfg.selfID, n.persist
 	switch {
 	case discarded:
-		go func() {
-			if waitForPeers(ctx, ml, wipedRejoinGrace) {
-				h.BootstrapReplicaRanges()
-			} else {
-				log.Printf("migration: no peers within %v after data discard; serving standalone", wipedRejoinGrace)
-			}
-			ml.SetBootstrapping(selfID, false)
-			startAliveHeartbeat(ctx, p)
-		}()
+		go n.repair(ctx, wipedRejoinGrace, "after data discard", n.handler.BootstrapReplicaRanges)
 	case len(n.cfg.seedNodes) > 0:
-		go func() {
-			h.Bootstrap()
-			ml.SetBootstrapping(selfID, false)
-			startAliveHeartbeat(ctx, p)
-		}()
+		go n.repair(ctx, seedJoinGrace, "from seeds", n.handler.Bootstrap)
+	}
+}
+
+// seedJoinGrace bounds how long a seeded joiner waits for any peer to answer
+// before concluding it is the first node and serving standalone.
+const seedJoinGrace = 30 * time.Second
+
+// seedRetryInterval is how often a node waiting for peers resends its
+// bootstrap datagram to the seeds.
+const seedRetryInterval = time.Second
+
+// repair waits up to grace for a peer, runs pull, then exits bootstrapping
+// and starts the alive heartbeat. It returns early, still bootstrapping, if
+// ctx ends before pull completes.
+func (n *node) repair(ctx context.Context, grace time.Duration, what string, pull func(context.Context) error) {
+	resend := func() {
+		if len(n.cfg.seedNodes) > 0 {
+			n.gossiper.Bootstrap(n.cfg.seedNodes)
+		}
+	}
+	switch {
+	case awaitPeers(ctx, n.members, grace, seedRetryInterval, resend):
+		if err := pull(ctx); err != nil {
+			log.Printf("migration: repair %s did not finish, staying bootstrapping: %v", what, err)
+			return
+		}
+	case ctx.Err() != nil:
+		return
+	default:
+		log.Printf("migration: no peers within %v (%s); serving standalone", grace, what)
+	}
+	n.members.SetBootstrapping(n.cfg.selfID, false)
+	startAliveHeartbeat(ctx, n.persist)
+}
+
+// awaitPeers waits up to grace for the member list to learn another node,
+// calling resend every interval while it waits. It reports whether a peer
+// arrived; it returns false early when ctx ends.
+func awaitPeers(ctx context.Context, ml *gossip.MemberList, grace, interval time.Duration, resend func()) bool {
+	deadline := time.Now().Add(grace)
+	for {
+		if waitForPeers(ctx, ml, min(interval, time.Until(deadline))) {
+			return true
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return false
+		}
+		resend()
 	}
 }
 

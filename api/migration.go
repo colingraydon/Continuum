@@ -2,24 +2,40 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
 )
 
+// Bootstrap retry backoff bounds. Vars so tests can shorten them.
+var (
+	bootstrapRetryMin = 500 * time.Millisecond
+	bootstrapRetryMax = 10 * time.Second
+)
+
 // Bootstrap pulls all key ranges for which this node is the primary replica
-// from the nodes that currently hold them. Called once on join, after the HTTP
-// server is up and the ring is populated from the gossip exchange with seeds.
-func (h *Handler) Bootstrap() {
-	ranges := h.ring.GetPrimaryVnodeRanges(h.selfID)
-	log.Printf("migration: bootstrapping %d primary vnode ranges", len(ranges))
-	h.pullRanges(ranges)
+// from the nodes that held them before it joined. Called once on join, after
+// the HTTP server is up and the node has heard from a peer. A range whose
+// pull fails is retried with backoff until it succeeds, because peers evict
+// the ranges they hand over as soon as this node leaves bootstrapping. It
+// returns an error only when ctx ends first; the caller must then stay
+// bootstrapping.
+func (h *Handler) Bootstrap(ctx context.Context) error {
+	log.Printf("migration: bootstrapping primary vnode ranges")
+	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
+		return h.ring.GetPrimaryVnodeRanges(h.selfID)
+	}); err != nil {
+		return err
+	}
 	log.Printf("migration: bootstrap complete")
+	return nil
 }
 
 // BootstrapReplicaRanges pulls every key range this node replicates — the
@@ -28,29 +44,75 @@ func (h *Handler) Bootstrap() {
 // nothing, but a wiped rejoiner previously vouched for its entire replica
 // set and must not vote in read sets or CAS quorums with absent state, so
 // repair has to cover everything it replicates before the bootstrapping
-// flag clears (fault-harness finding #10).
-func (h *Handler) BootstrapReplicaRanges() {
-	ranges := h.ring.GetReplicaVnodeRanges(h.selfID, h.replicationFactor)
-	log.Printf("migration: re-bootstrapping %d replica vnode ranges after data discard", len(ranges))
-	h.pullRanges(ranges)
+// flag clears (fault-harness finding #10). Failed ranges are retried as in
+// Bootstrap.
+func (h *Handler) BootstrapReplicaRanges(ctx context.Context) error {
+	log.Printf("migration: re-bootstrapping replica vnode ranges after data discard")
+	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
+		return h.ring.GetReplicaVnodeRanges(h.selfID, h.replicationFactor)
+	}); err != nil {
+		return err
+	}
 	log.Printf("migration: replica-range bootstrap complete")
+	return nil
 }
 
-// pullRanges fetches each range's keys from the other replicas that hold
-// them, merging entries into the local store via the standard vector clock
-// path.
-func (h *Handler) pullRanges(ranges []ring.VnodeRange) {
+// pullUntilComplete pulls every range that ranges returns, retrying the ones
+// that fail with capped exponential backoff. ranges is re-read each round so
+// ring changes during the retries (a peer learned late, a source declared
+// dead) are picked up; a range already pulled is not pulled again.
+func (h *Handler) pullUntilComplete(ctx context.Context, ranges func() []ring.VnodeRange) error {
+	done := make(map[uint32]bool)
+	wait := bootstrapRetryMin
+	for {
+		failed := h.pullRanges(ranges(), done)
+		if failed == 0 {
+			return nil
+		}
+		log.Printf("migration: %d vnode ranges failed to pull; retrying in %v", failed, wait)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("migration: %d vnode ranges not pulled: %w", failed, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, bootstrapRetryMax)
+	}
+}
+
+// pullRanges pulls each range not yet in done, marks the ones that pulled
+// cleanly, and returns how many failed. Sources are the replicas of the range
+// on the ring without this node: the nodes that held it before this node took
+// it over. On the live ring the old owner is no longer in the replica set (at
+// RF=1 the set is this node alone), yet it is the one node sure to have the
+// data, and it evicts the range once bootstrapping ends.
+func (h *Handler) pullRanges(ranges []ring.VnodeRange, done map[uint32]bool) int {
+	before := h.ring.Without(h.selfID)
+	failed := 0
 	for _, vr := range ranges {
-		sources := h.ring.GetReplicationNodesForHash(vr.End, h.replicationFactor)
-		for _, src := range sources {
-			if src.ID == h.selfID {
-				continue
-			}
-			if err := h.pullVnodeRange(src.Address, vr.End); err != nil {
-				log.Printf("migration: pull vnode %d from %s: %v", vr.End, src.ID, err)
-			}
+		if done[vr.End] {
+			continue
+		}
+		if h.pullRangeFromAll(before, vr) {
+			done[vr.End] = true
+		} else {
+			failed++
 		}
 	}
+	return failed
+}
+
+// pullRangeFromAll pulls vr from every source on before, merging entries into
+// the local store via the standard vector clock path. It reports whether
+// every source answered.
+func (h *Handler) pullRangeFromAll(before *ring.Ring, vr ring.VnodeRange) bool {
+	ok := true
+	for _, src := range before.GetReplicationNodesForHash(vr.End, h.replicationFactor) {
+		if err := h.pullVnodeRange(src.Address, vr.End); err != nil {
+			log.Printf("migration: pull vnode %d from %s: %v", vr.End, src.ID, err)
+			ok = false
+		}
+	}
+	return ok
 }
 
 // applyEntries merges a map of key→siblings into the local store using the
@@ -175,6 +237,9 @@ func (h *Handler) migFetchBucketKeys(addr string, vnodeHash uint32, bucket int) 
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sync bucket-keys returned %d", resp.StatusCode)
+	}
 	var result SyncBucketKeysResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
@@ -192,6 +257,9 @@ func (h *Handler) migFetchSyncKeys(addr string, keys []string) (map[string][]Syn
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sync keys returned %d", resp.StatusCode)
+	}
 	var result SyncKeysResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err

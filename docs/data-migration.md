@@ -15,9 +15,11 @@ When a new node starts with `SEED_NODES` set, it marks itself as bootstrapping a
 1. Gossip exchange with seed nodes propagates the bootstrapping flag to the cluster.
 2. Existing nodes see the new node as bootstrapping and exclude it from coordinator-role read replica sets.
 3. The new node starts accepting replica sub-requests (`X-Proxied-From`), so it can receive writes during migration.
-4. The new node calls `handler.Bootstrap()`, which identifies its primary vnode ranges from the ring. For each range and bucket, it issues `GET /sync/bucket-keys` followed by `POST /sync/keys` to each existing replica, to pull all entries in those ranges.
-5. Pulled entries are merged into the local store through the standard vector clock path.
-6. On completion, the node calls `ml.SetBootstrapping(selfID, false)`, and gossip propagates the state change.
+4. The new node waits until it has learned at least one peer. It resends the bootstrap datagram to the seeds every second while it waits, because the first datagram can be lost or answered late. With only itself on the ring, the node would find no one to pull from. If no peer answers within 30 seconds, the node concludes it is the first node and serves standalone.
+5. The new node calls `handler.Bootstrap()`, which identifies its primary vnode ranges from the ring. The sources for each range are the nodes that held it before the join: its replica set on a copy of the ring without the new node. That set includes the old owner, which gives the range up. At RF=1 the old owner is the only copy. For each range and bucket, the node issues `GET /sync/bucket-keys` followed by `POST /sync/keys` to each source, to pull all entries in those ranges. A non-200 reply counts as a failure.
+6. Pulled entries are merged into the local store through the standard vector clock path.
+7. If a pull from any source fails, the node retries that range with backoff (0.5 s, doubling, capped at 10 s) until it succeeds. It stays bootstrapping while it retries, and also if it shuts down before every range is pulled. Peers evict the handed-over ranges when the flag clears, so clearing it early would lose them.
+8. On completion, the node calls `ml.SetBootstrapping(selfID, false)`, and gossip propagates the state change.
 
 ### Bootstrapping State Machine
 
@@ -46,7 +48,7 @@ When bootstrapping clears, each peer that receives the `MemberBootstrapped` goss
 
 ### Rejoin After a Downtime-Gate Wipe
 
-The same state machine covers a second entry point: a node whose [downtime gate](persistence.md) discarded non-empty local storage. This node marks itself bootstrapping even without `SEED_NODES` and waits for membership. Peers arrive via seeds, gossip, or re-registration. If the node is still alone after a grace period, it serves standalone. It then pulls with `BootstrapReplicaRanges()` instead of `Bootstrap()`, so it pulls the entire replica set and not just primary ranges. A fresh joiner starts owning nothing. A wiped rejoiner, though, previously vouched for everything it replicates. Letting it vote in read sets or CAS quorums with absent state serves stale history (fault-harness finding #10).
+The same state machine covers a second entry point: a node whose [downtime gate](persistence.md) discarded non-empty local storage. This node marks itself bootstrapping even without `SEED_NODES` and waits for membership. Peers arrive via seeds, gossip, or re-registration. If the node is still alone after a grace period, it serves standalone. It then pulls with `BootstrapReplicaRanges()` instead of `Bootstrap()`, so it pulls the entire replica set and not just primary ranges. Failed ranges are retried the same way as on join. A fresh joiner starts owning nothing. A wiped rejoiner, though, previously vouched for everything it replicates. Letting it vote in read sets or CAS quorums with absent state serves stale history (fault-harness finding #10).
 
 ### Leave - Push-Based Migration
 
@@ -64,7 +66,7 @@ The alternative is push-on-join. Every existing node detects the join via gossip
 
 First, only the joining node knows which ranges it owns, because its position on the ring determines them. Existing nodes would each need to compute which of their keys now belong to the new node. That computation is correct, but it is redundant across all N existing nodes at the same time.
 
-Second, push-on-join leads to redundant data transfer. If a key has 3 replicas and the new node's primary range overlaps with all three, all three existing nodes might push the same key. The joining node would receive 3 copies of the same entry and need to merge them. Pull eliminates this, because the joining node requests from one replica per range.
+Second, push-on-join leads to redundant data transfer. If a key has 3 replicas and the new node's primary range overlaps with all three, all three existing nodes might push the same key. The joining node would receive 3 copies of the same entry and need to merge them. Pull keeps this under the joining node's control: it chooses which sources to ask for each range. Today it asks every node that held the range, so it does not miss the old owner's copy, and the vector clock merge makes the repeated entries harmless.
 
 The tradeoff is that pull requires the joining node to make N HTTP requests (one per vnode range, potentially one per replica). In request count, this is chattier than a single push from one well-chosen node. For large clusters with many vnode ranges, the bootstrap time is proportional to the number of ranges and the size of their key sets.
 
