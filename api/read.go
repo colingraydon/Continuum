@@ -118,8 +118,9 @@ func (h *Handler) readAllFanOut(readNodes []*ring.Node, key string) []NodeRespon
 }
 
 // writeKeyResponse encodes the final coordinator GET response using the merged
-// survivors. A single deleted survivor becomes a 404; multiple survivors are
-// returned as a sibling conflict.
+// survivors. A set of only tombstones (one, or several from concurrent
+// deletes) becomes a 404; multiple survivors otherwise are returned as a
+// sibling conflict.
 func (h *Handler) writeKeyResponse(w http.ResponseWriter, primary *ring.Node, survivors []SiblingResponse) {
 	resp := NodeResponse{
 		ID:      primary.ID,
@@ -131,14 +132,14 @@ func (h *Handler) writeKeyResponse(w http.ResponseWriter, primary *ring.Node, su
 	if len(survivors) > 0 {
 		setSessionClockHeader(w, survivorsMaxClock(survivors))
 	}
+	if allDeleted(survivors) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
 	switch len(survivors) {
 	case 0:
 		// No replica held this key; return node info with no value.
 	case 1:
-		if survivors[0].Deleted {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
 		resp.Value = survivors[0].Value
 	default:
 		resp.Siblings = survivors

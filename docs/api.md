@@ -58,6 +58,7 @@ If concurrent writes produced siblings:
   ]
 }
 ```
+If every surviving sibling is a tombstone, the read returns 404. That includes several concurrent tombstones from deletes through different coordinators.
 
 **Delete a value**
 ```
