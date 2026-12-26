@@ -184,3 +184,70 @@ func TestGenerateHashInputAllReplicas(t *testing.T) {
 		}
 	}
 }
+
+// Tree-level view of a hash collision: the lowest node ID holds the point
+// whichever order the two inserts arrive in, and removing either node leaves
+// the other one holding it.
+func TestTreeCollisionTieBreak(t *testing.T) {
+	a, b := NewNode(collidingA, "a"), NewNode(collidingB, "b")
+	hash := computeHash(generateHashInput(collidingA, 0))
+
+	for _, tc := range []struct {
+		name   string
+		order  []*Node
+		remove *Node
+		want   string
+	}{
+		{"a then b, remove a", []*Node{a, b}, a, collidingB},
+		{"b then a, remove a", []*Node{b, a}, a, collidingB},
+		{"a then b, remove b", []*Node{a, b}, b, collidingA},
+		{"b then a, remove b", []*Node{b, a}, b, collidingA},
+	} {
+		tree := NewTree()
+		for _, n := range tc.order {
+			tree.Insert(n, 1)
+		}
+		if v, _ := tree.GetNext(hash); v.Node.ID != collidingA {
+			t.Errorf("%s: owner before removal = %s, want %s", tc.name, v.Node.ID, collidingA)
+		}
+
+		tree.Remove(tc.remove, 1)
+
+		v, ok := tree.GetNext(hash)
+		if !ok || v.Node.ID != tc.want || v.Hash != hash {
+			t.Fatalf("%s: owner after removal = %+v, want %s", tc.name, v, tc.want)
+		}
+		tree.Remove(v.Node, 1)
+		if v, ok := tree.GetNext(hash); ok {
+			t.Errorf("%s: tree still holds %s after removing both", tc.name, v.Node.ID)
+		}
+	}
+}
+
+// Three claimants on one point (forced, since a real triple collision is
+// impractical to find): owners are promoted lowest ID first, re-inserting a
+// claimant does not duplicate it, and removing a shadowed claimant leaves
+// the owner alone.
+func TestTreeCollisionManyClaimants(t *testing.T) {
+	const hash = 42
+	tree := NewTree()
+	for _, id := range []string{"c", "a", "b", "a", "c"} {
+		tree.insertVNode(&VNode{Hash: hash, Node: NewNode(id, id)})
+	}
+	if got := len(tree.shadowed[hash]); got != 2 {
+		t.Fatalf("shadowed claimants = %d, want 2", got)
+	}
+
+	tree.removeVNode(hash, "b")
+	tree.insertVNode(&VNode{Hash: hash, Node: NewNode("b", "b")})
+	for _, want := range []string{"a", "b", "c"} {
+		v, ok := tree.GetNext(hash)
+		if !ok || v.Node.ID != want {
+			t.Fatalf("owner = %+v, want %s", v, want)
+		}
+		tree.removeVNode(hash, want)
+	}
+	if tree.Tree.Size() != 0 || len(tree.shadowed) != 0 {
+		t.Errorf("tree not empty: size %d, shadowed %v", tree.Tree.Size(), tree.shadowed)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+
+	"github.com/emirpasic/gods/trees/redblacktree"
 )
 
 type Ring struct {
@@ -124,27 +126,26 @@ func (r *Ring) RemoveNode(id string) {
 
 // walkDistinct visits each distinct node in clockwise ring order, starting at
 // the first vnode with hash >= start and wrapping around, until visit returns
-// false or every node has been seen. Must be called with r.mu held.
+// false, every node has been seen, or the walk has made one full lap of the
+// tree. The lap bound matters: a member with no vnode in the tree would
+// otherwise keep the walk spinning forever under r.mu. Must be called with
+// r.mu held.
 func (r *Ring) walkDistinct(start uint32, visit func(*Node) bool) {
-	seen := make(map[string]bool)
-	it := r.tree.Tree.Iterator()
-
-	// Advance to the ceiling vnode (first hash >= target).
-	for it.Next() {
-		vnode := it.Value().(*VNode)
-		if vnode.Hash < start {
-			continue
-		}
-		seen[vnode.Node.ID] = true
-		if !visit(vnode.Node) {
-			return
-		}
-		break
+	size := r.tree.Tree.Size()
+	if size == 0 {
+		return
+	}
+	var it redblacktree.Iterator
+	if ceil, found := r.tree.Tree.Ceiling(int(start)); found {
+		it = r.tree.Tree.IteratorAt(ceil)
+	} else {
+		it = r.tree.Tree.Iterator()
+		it.First()
 	}
 
-	// Continue clockwise, wrapping around, until every node has been visited.
-	for len(seen) < len(r.nodes) {
-		if !it.Next() {
+	seen := make(map[string]bool)
+	for step := 0; step < size && len(seen) < len(r.nodes); step++ {
+		if step > 0 && !it.Next() {
 			// First() positions the iterator ON the lowest-hash vnode.
 			it.First()
 		}

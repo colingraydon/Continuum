@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 )
 
 func TestNewRing(t *testing.T) {
@@ -982,4 +983,101 @@ func TestAddNodeCapsWeight(t *testing.T) {
 			t.Errorf("%s: weight %v gave %d vnodes, want %d", name, tc.weight, got, tc.want)
 		}
 	}
+}
+
+// collidingA and collidingB hash to the same point with one vnode each:
+// murmur3("node-217558#0") == murmur3("node-246151#0") == 487998315.
+const (
+	collidingA = "node-217558"
+	collidingB = "node-246151"
+)
+
+// finishWithin fails the test if fn does not return within a second. Ring
+// lookups hold r.mu, so a walk that never ends would otherwise hang the
+// whole test binary.
+func finishWithin(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("%s did not return within 1s", what)
+	}
+}
+
+// Placement must be a pure function of membership: two rings with the same
+// members, joined in either order, agree on who owns a colliding vnode.
+func TestCollidingVnodeOwnerIndependentOfJoinOrder(t *testing.T) {
+	ab, ba := NewRing(1), NewRing(1)
+	ab.AddNode(collidingA, "a")
+	ab.AddNode(collidingB, "b")
+	ba.AddNode(collidingB, "b")
+	ba.AddNode(collidingA, "a")
+
+	for _, r := range []*Ring{ab, ba} {
+		if got, _ := r.GetNode("k"); got.ID != collidingA {
+			t.Errorf("owner = %s, want lowest ID %s", got.ID, collidingA)
+		}
+	}
+}
+
+// Removing either colliding node must leave the other one owning the point,
+// and lookups must still terminate.
+func TestRemoveCollidingNodeKeepsTheOther(t *testing.T) {
+	for _, tc := range []struct{ removed, kept string }{
+		{collidingA, collidingB},
+		{collidingB, collidingA},
+	} {
+		r := NewRing(1)
+		r.AddNode(collidingA, "a")
+		r.AddNode(collidingB, "b")
+
+		r.RemoveNode(tc.removed)
+
+		var got []*Node
+		finishWithin(t, "GetReplicationNodes", func() { got = r.GetReplicationNodes("k", 3) })
+		if ids := nodeIDsOf(got); len(ids) != 1 || ids[0] != tc.kept {
+			t.Errorf("after removing %s: replicas = %v, want [%s]", tc.removed, ids, tc.kept)
+		}
+	}
+}
+
+// A metadata refresh re-adds a node by removing and reinserting its vnodes;
+// that must not take the colliding vnode from the other node.
+func TestReaddCollidingNodeKeepsOwnership(t *testing.T) {
+	r := NewRing(1)
+	r.AddNode(collidingA, "a")
+	r.AddNode(collidingB, "b")
+
+	r.AddNode(collidingA, "a2")
+	r.RemoveNode(collidingA)
+
+	var got *Node
+	var ok bool
+	finishWithin(t, "GetNode", func() { got, ok = r.GetNode("k") })
+	if !ok || got.ID != collidingB {
+		t.Fatalf("GetNode = %v, %v; want %s", got, ok, collidingB)
+	}
+}
+
+// walkDistinct must stop after one lap of the tree even when a member has
+// no vnode of its own, instead of spinning while holding r.mu.
+func TestWalkTerminatesWhenMemberHasNoVnodes(t *testing.T) {
+	r := NewRing(10)
+	r.AddNode("node1", "a")
+	r.AddNode("node2", "b")
+	r.nodes["ghost"] = NewNode("ghost", "c")
+	r.SetHealthFilter(func(string) bool { return false })
+
+	finishWithin(t, "GetReplicationNodes", func() {
+		if got := r.GetReplicationNodes("k", 3); len(got) != 2 {
+			t.Errorf("replicas = %v, want both real nodes", nodeIDsOf(got))
+		}
+	})
+	finishWithin(t, "GetHealthyReplicationNodes", func() { r.GetHealthyReplicationNodes("k", 3) })
+	finishWithin(t, "GetNode", func() { r.GetNode("k") })
 }
