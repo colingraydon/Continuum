@@ -1,0 +1,83 @@
+package api
+
+import "github.com/colingraydon/continuum/internal/gossip"
+
+type AddNodeRequest struct {
+	ID      string `json:"id"`
+	Address string `json:"address"`
+	// GossipAddress is the UDP address the node receives gossip on. Optional;
+	// when empty, peers assume the node shares their gossip port.
+	GossipAddress string `json:"gossip_address,omitempty"`
+}
+
+// SiblingResponse is a single causally-distinct value returned when concurrent
+// writes exist for a key. Clients should resolve the conflict and write back
+// a new value with a clock that dominates all siblings. Deleted=true means
+// this sibling is a tombstone (concurrent write/delete conflict).
+type SiblingResponse struct {
+	Value   string            `json:"value,omitempty"`
+	Clocks  map[string]uint64 `json:"clocks"`
+	Deleted bool              `json:"deleted,omitempty"`
+}
+
+type NodeResponse struct {
+	ID       string            `json:"id"`
+	Address  string            `json:"address"`
+	Status   string            `json:"status"`
+	Value    string            `json:"value,omitempty"`
+	Siblings []SiblingResponse `json:"siblings,omitempty"`
+	Clocks   map[string]uint64 `json:"clocks,omitempty"`
+	Deleted  bool              `json:"deleted,omitempty"`
+}
+
+type PutKeyRequest struct {
+	Value  string            `json:"value"`
+	Clocks map[string]uint64 `json:"clocks,omitempty"`
+}
+
+type ReplicateRequest struct {
+	Key    string `json:"key"`
+	Factor int    `json:"factor"`
+}
+
+type ReplicateResponse struct {
+	Key   string         `json:"key"`
+	Nodes []NodeResponse `json:"nodes"`
+}
+
+type GossipRequest struct {
+	Members []*gossip.Member `json:"members"`
+}
+
+type DeleteKeyRequest struct {
+	Clocks map[string]uint64 `json:"clocks,omitempty"`
+}
+
+// SyncStateResponse is returned by GET /sync. Root is a hash of all bucket
+// hashes; a matching root means the two nodes are in sync. Buckets narrows
+// divergence to a specific key range without transferring any keys.
+type SyncStateResponse struct {
+	Root    uint32   `json:"root"`
+	Buckets []uint32 `json:"buckets"`
+}
+
+type SyncKeysRequest struct {
+	Keys []string `json:"keys"`
+}
+
+// SyncSibling carries a single causally-distinct version of a key, including
+// the vector clock needed for the receiving node to apply it correctly.
+type SyncSibling struct {
+	Value   string            `json:"value,omitempty"`
+	Deleted bool              `json:"deleted,omitempty"`
+	Clocks  map[string]uint64 `json:"clocks"`
+}
+
+type SyncKeysResponse struct {
+	Entries map[string][]SyncSibling `json:"entries"`
+}
+
+// SyncBucketKeysResponse is returned by GET /sync/bucket-keys.
+type SyncBucketKeysResponse struct {
+	Keys []string `json:"keys"`
+}
