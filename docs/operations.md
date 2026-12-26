@@ -43,6 +43,8 @@
 
 These notes cover specific variables.
 
+An unset or empty variable takes its default. A numeric variable that is set to a value that does not parse, or that is out of range, stops the process with a fatal error that names the variable. The node does not fall back to the default. Counts, sizes, quorums and `_MS` durations must be positive integers, and `SELF_WEIGHT` must be a positive number. `BLOCK_CACHE_BYTES` accepts any integer, because `0` or less turns the cache off.
+
 `SELF_ID` defaults to the resolved value of `SELF_ADDRESS`, not the string "SELF_ADDRESS". If `SELF_ADDRESS=node1:8080` and `SELF_ID` is unset, the node identifies itself as `node1:8080`. If you want a stable, human-readable identity that is independent of the address, set `SELF_ID` explicitly.
 
 The node validates `WRITE_QUORUM` and `READ_QUORUM` at startup. It also validates `DEFAULT_CONSISTENCY`: an unknown level, `serial` (GET-only), a `local_` level without `REPLICATION_FACTOR_BY_DC`, or a value set together with `WRITE_QUORUM`/`READ_QUORUM` stops the process with a fatal error. If either exceeds `REPLICATION_FACTOR`, the process exits with a fatal error, because a quorum that can never be reached would cause all writes or reads to return 503 immediately.

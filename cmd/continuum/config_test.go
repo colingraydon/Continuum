@@ -116,47 +116,50 @@ func TestLoadConfig_EnvOverrides(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_InvalidEnvIgnored(t *testing.T) {
-	// Invalid values for numeric fields should fall back to defaults.
-	t.Setenv("REPLICAS", "notanumber")
-	t.Setenv("REPLICATION_FACTOR", "notanumber")
-	t.Setenv("REPLICA_TIMEOUT_MS", "notanumber")
-	t.Setenv("SELF_WEIGHT", "notanumber")
-	// Clear quorum vars so defaults are used.
-	t.Setenv("WRITE_QUORUM", "")
-	t.Setenv("READ_QUORUM", "")
-
-	cfg := loadConfig()
-
-	if cfg.replicas != 150 {
-		t.Errorf("invalid REPLICAS should default to 150, got %d", cfg.replicas)
+// A set numeric value that does not parse or is out of range fails startup
+// rather than quietly running on the default.
+func TestParseConfig_RejectsInvalidNumbers(t *testing.T) {
+	cases := []struct{ key, val string }{
+		{"REPLICAS", "notanumber"},
+		{"REPLICAS", "0"},
+		{"REPLICAS", "-5"},
+		{"REPLICATION_FACTOR", "three"},
+		{"REPLICATION_FACTOR", "0"},
+		{"WRITE_QUORUM", "0"},
+		{"WRITE_QUORUM", "abc"},
+		{"READ_QUORUM", "-1"},
+		{"REPLICA_TIMEOUT_MS", "notanumber"},
+		{"REPLICA_TIMEOUT_MS", "0"},
+		{"SYNC_INTERVAL_MS", "99999999999999999"},
+		{"CROSS_DC_SYNC_EVERY", "0"},
+		{"SELF_WEIGHT", "notanumber"},
+		{"SELF_WEIGHT", "-1"},
+		{"SELF_WEIGHT", "NaN"},
+		{"SELF_WEIGHT", "Inf"},
+		{"MEMTABLE_MAX_BYTES", "16MiB"},
+		{"BLOCK_CACHE_BYTES", "lots"},
+		{"MAX_BODY_BYTES", "0"},
+		{"HINT_CAP_PER_NODE", "-1"},
+		{"TOMBSTONE_GC_TTL_MS", "1d"},
+		{"TLS_REQUIRE_PEER_CERT", "yes"},
 	}
-	if cfg.replicationFactor != 3 {
-		t.Errorf("invalid REPLICATION_FACTOR should default to 3, got %d", cfg.replicationFactor)
-	}
-	if cfg.replicaTimeout != 500*time.Millisecond {
-		t.Errorf("invalid REPLICA_TIMEOUT_MS should default to 500ms, got %v", cfg.replicaTimeout)
-	}
-	if cfg.selfWeight != 1.0 {
-		t.Errorf("invalid SELF_WEIGHT should default to 1.0, got %f", cfg.selfWeight)
+	for _, tc := range cases {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			t.Setenv(tc.key, tc.val)
+			_, err := parseConfig()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("parseConfig() with %s=%q: err = %v, want an error naming %s", tc.key, tc.val, err, tc.key)
+			}
+		})
 	}
 }
 
-func TestLoadConfig_QuorumInvalidZero(t *testing.T) {
-	// WRITE_QUORUM and READ_QUORUM <= 0 should be ignored (must be > 0).
-	t.Setenv("REPLICATION_FACTOR", "3")
-	t.Setenv("WRITE_QUORUM", "0")
-	t.Setenv("READ_QUORUM", "-1")
-	t.Setenv("REPLICAS", "")
-
-	cfg := loadConfig()
-
-	// Default quorum for RF=3 is floor(3/2)+1 = 2.
-	if cfg.writeQuorum != 2 {
-		t.Errorf("WRITE_QUORUM=0 should fall back to default 2, got %d", cfg.writeQuorum)
-	}
-	if cfg.readQuorum != 2 {
-		t.Errorf("READ_QUORUM=-1 should fall back to default 2, got %d", cfg.readQuorum)
+// BLOCK_CACHE_BYTES <= 0 is a valid setting: it turns the cache off.
+func TestParseConfig_BlockCacheCanBeDisabled(t *testing.T) {
+	t.Setenv("BLOCK_CACHE_BYTES", "0")
+	cfg, err := parseConfig()
+	if err != nil || cfg.blockCacheBytes != 0 {
+		t.Fatalf("parseConfig() = %d, %v; want 0, nil", cfg.blockCacheBytes, err)
 	}
 }
 
@@ -328,8 +331,8 @@ func TestResolveDefaultConsistency(t *testing.T) {
 
 func TestRequirePeerCertParse(t *testing.T) {
 	for v, want := range map[string]bool{"": false, "false": false, "true": true} {
-		if got := requirePeerCert(v); got != want {
-			t.Errorf("requirePeerCert(%q) = %v, want %v", v, got, want)
+		if got, err := requirePeerCert(v); err != nil || got != want {
+			t.Errorf("requirePeerCert(%q) = %v, %v; want %v, nil", v, got, err, want)
 		}
 	}
 }
