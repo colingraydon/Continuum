@@ -22,6 +22,9 @@
 | `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
 | `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
+| `TOMBSTONE_GC_TTL_MS` | `86400000` (24 h) | Tombstone GC window (`GCTTL`). Anti-entropy and compaction purge tombstones older than this, and the downtime gate uses it. It must be the same on every node. Minimum 1 h |
+| `HINT_TTL_MS` | `3600000` (1 h) | How long an undelivered hint is kept. It must be shorter than `TOMBSTONE_GC_TTL_MS`, or startup fails: a hint delivered after its key's tombstone was purged would bring the deleted value back |
+| `HINT_CAP_PER_NODE` | `10000` | Buffered hints per target node. Past the cap the oldest are evicted and left to anti-entropy |
 | `GOSSIP_KEY` | (none) | Shared secret, at least 32 bytes, that signs and verifies every gossip datagram. Comma-separate two keys to rotate (sign with the first, accept any). See [Security](security.md#gossip-authentication) |
 | `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join |
 | `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes. Capped at `16` |
@@ -61,7 +64,7 @@ The table is static config and must be identical on every node. That keeps place
 
 Setting the table also unlocks the `local_one` and `local_quorum` per-request consistency levels. They count acknowledgements only within the coordinator's own DC, so they keep serving through a remote-DC outage. Both require this variable plus a matching `SELF_DC`. Without them, they return 400. See [multi-DC](multi-dc.md) and the [API reference](api.md).
 
-`DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node whose last clean shutdown is older than `GCTTL` (24 h) discards its local data and re-bootstraps from peers. That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
+`DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node whose last clean shutdown is older than `GCTTL` (24 h by default, `TOMBSTONE_GC_TTL_MS`) discards its local data and re-bootstraps from peers. That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
 
 ## Running Locally
 
@@ -185,7 +188,7 @@ Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in
 
 The push in step 1 and the flush in step 3 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
 
-The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a one-hour margin (23 hours), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
+The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a margin of `GCTTL`/24 (23 hours at the default), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
 
 ## CI Pipeline
 

@@ -45,7 +45,7 @@ Every 5 minutes, `GCTombstones` runs on the store. An entry is eligible for GC i
 
 - It has exactly one sibling
 - That sibling is a tombstone (`Deleted=true`)
-- The tombstone is older than `GCTTL` (24 hours)
+- The tombstone is older than `GCTTL` (24 hours by default; set by `TOMBSTONE_GC_TTL_MS`, the same on every node)
 
 Eligible entries are purged from the store and removed from the primary's Merkle trees via the `onEvict` callback.
 
@@ -53,7 +53,11 @@ The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-
 
 > **Failure Mode - Tombstone Resurrection**
 >
-> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node that was down longer than `GCTTL` (less a one-hour margin) discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
+> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node that was down longer than `GCTTL` (less a margin of `GCTTL`/24, one hour at the default) discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
+
+### Metrics
+
+Each vnode comparison with a replica counts once in `continuum_antientropy_vnode_syncs_total`, labeled `in_sync`, `repaired` or `failed`. `continuum_antientropy_keys_pushed_total` counts the entries sent to replicas during repair, and `continuum_antientropy_tombstones_purged_total` counts tombstones removed by GC. A steady stream of `repaired` means replicas keep diverging, for example because writes keep missing a replica. A rising `failed` count means a replica is unreachable for sync. See [Operations](operations.md#prometheus-metrics).
 
 ### Metrics
 

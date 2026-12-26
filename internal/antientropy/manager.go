@@ -26,13 +26,14 @@ const (
 	// replica — the overwhelming majority of which report "identical". Local
 	// repair keeps the full-speed cadence; the WAN pays it every 4th round.
 	defaultCrossDCEvery = 4
-	// GCTTL is the minimum age a tombstone must reach before it is eligible for
-	// garbage collection AND the maximum downtime a single node can tolerate
-	// while persisting state. The recovery driver in cmd/continuum uses the
-	// same constant as the downtime gate: a node whose last clean shutdown was
-	// longer than GCTTL ago discards local data and re-bootstraps, ensuring
-	// it can never resurrect a tombstone that other replicas have already
-	// purged. See docs/persistence.md for the full safety argument.
+	// GCTTL is the default minimum age a tombstone must reach before it is
+	// eligible for garbage collection AND the maximum downtime a single node
+	// can tolerate while persisting state. cmd/continuum lets the operator
+	// change it (TOMBSTONE_GC_TTL_MS) and uses the same value for the
+	// downtime gate: a node down longer than the window discards local data
+	// and re-bootstraps, so it can never resurrect a tombstone that other
+	// replicas have already purged. See docs/persistence.md for the full
+	// safety argument.
 	GCTTL = 24 * time.Hour
 )
 
@@ -62,6 +63,8 @@ type Manager struct {
 	// every Nth round. 1 (or an unlabeled node) means every round, which is the
 	// pre-multi-DC behavior.
 	crossDCEvery int
+	// gcTTL is the tombstone GC window; see SetGCTTL.
+	gcTTL time.Duration
 	// observer receives sync and GC events; see SetObserver.
 	observer Observer
 	// rounds counts sync rounds, independent of the vnode cursor, so the
@@ -88,8 +91,21 @@ func newBare(r *ring.Ring, s *store.Store, selfID string, replicationFactor int,
 		scheme:            "http",
 		syncEvery:         syncInterval,
 		crossDCEvery:      defaultCrossDCEvery,
+		gcTTL:             GCTTL,
 		observer:          nopObserver{},
 	}
+}
+
+// SetGCTTL overrides the tombstone GC window (default GCTTL). It must be the
+// same on every node, and the same value the downtime gate and compaction
+// use. Non-positive values are ignored. Call before Start.
+func (m *Manager) SetGCTTL(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gcTTL = d
 }
 
 // SetSelfDC labels this node's data center, enabling the cross-DC sync cadence.
@@ -282,10 +298,13 @@ func (m *Manager) syncLoop(ctx context.Context) {
 	}
 }
 
-// runGC removes tombstones older than GCTTL and evicts them from the primary's
-// Merkle trees so future syncs reflect the purged state.
+// runGC removes tombstones older than the GC window and evicts them from the
+// primary's Merkle trees so future syncs reflect the purged state.
 func (m *Manager) runGC() {
-	purged, err := m.s.GCTombstones(GCTTL)
+	m.mu.RLock()
+	ttl := m.gcTTL
+	m.mu.RUnlock()
+	purged, err := m.s.GCTombstones(ttl)
 	if err != nil {
 		log.Printf("antientropy: GC failed: %v", err)
 		return

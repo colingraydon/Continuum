@@ -662,3 +662,28 @@ func TestSetTLS(t *testing.T) {
 		t.Fatal("SetTLS replaced an injected transport")
 	}
 }
+
+func TestRunGC_UsesConfiguredWindow(t *testing.T) {
+	// A two-hour-old tombstone survives the default 24h window but not a 1h one.
+	for _, tc := range []struct {
+		window     time.Duration
+		wantPurged bool
+	}{
+		{0, false}, // 0 is ignored: the default GCTTL stays
+		{time.Hour, true},
+	} {
+		r, s, _ := newSyncNode(t, "node1")
+		r.AddNode("node1", "127.0.0.1:0")
+		key := firstPrimaryKey(r, "node1")
+		s.Delete(key, store.VectorClockVersion{Clocks: map[string]uint64{"node1": 1}})
+		s.SetTombstoneAge(key, time.Now().Add(-2*time.Hour))
+
+		mgr := New(r, s, "node1", 1, time.Second)
+		mgr.SetGCTTL(tc.window)
+		mgr.runGC()
+
+		if _, ok, _ := s.Get(key); ok == tc.wantPurged {
+			t.Errorf("window %v: tombstone present = %v, want purged = %v", tc.window, ok, tc.wantPurged)
+		}
+	}
+}
