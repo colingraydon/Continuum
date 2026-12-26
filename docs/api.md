@@ -176,9 +176,11 @@ GET /health
   "healthy_nodes": 3,
   "suspect_nodes": 0,
   "dead_nodes": 0,
-  "uptime": "4h32m10s"
+  "uptime": "4h32m10s",
+  "persistent": true
 }
 ```
+`persistent` is `false` on a node started without `DATA_DIR`. That node holds its data in memory only and loses it when the process exits.
 
 **Ring and membership stats**
 ```
