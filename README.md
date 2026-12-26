@@ -167,10 +167,6 @@ make coverage  # HTML coverage report
 - **Key-value separation (WiscKey)** - store large values in a dedicated append-only value log with SSTables holding keys plus pointers, cutting compaction write amplification; the hard parts are value-log garbage collection against live pointers and crash recovery across two logs
 - **Backpressure and admission control** - nothing currently stops a compaction stall or slow replica from cascading; add write stalls with a real policy when flush falls behind, coordinator load shedding when fan-out queues grow, and overload signaling at the HTTP layer
 
-**Correctness and verification**
-
-- **TLA+ specification** - shipped: `specs/Replication.tla` models quorum writes, crash/recovery, hinted handoff, anti-entropy, tombstones and the downtime gate, and TLC checks `NoResurrection` and `Durability` exhaustively over the bounded state space (`make spec`). It proved both tombstone-GC guards load-bearing and showed that a downtime-gate wipe costs durability budget exactly as a permanent failure does - a stronger statement than the prose made. Writes fan out **per replica**, so the model admits partial delivery and a replica crashing mid-fan-out. **Trace conformance** (`make spec-trace`) closes the loop: a recorded execution of a real cluster is replayed against the model, so a spec that drifts from the implementation is caught rather than quietly becoming fiction. It caught an unrealistic event ordering on its first run, and rejects corrupted traces. See [docs/tla-spec.md](docs/tla-spec.md)
-
 **Data model**
 
 - **CRDT sibling auto-merge** - Riak-style server-side data types (counter, set, LWW-register) so clients can opt out of manual sibling resolution
@@ -179,6 +175,16 @@ make coverage  # HTML coverage report
 
 **Cluster and operations**
 
-- **Multi-DC replication** - shipped: per-DC replica counts (`REPLICATION_FACTOR_BY_DC`) drive placement, so a key keeps a full replica set in each DC, and `?consistency=local_quorum` acknowledges from the coordinator's own DC alone - a severed WAN link no longer fails those writes. Both the simulation and fault harnesses run cross-DC partition scenarios proving it. The cross-DC delivery path is hardened too: a WAN timeout budget for remote replica hops, anti-entropy paced separately across the WAN (`CROSS_DC_SYNC_EVERY`), and hints dropped undelivered escalating to a targeted repair pass rather than waiting on the background cycle. Still open: `EACH_QUORUM`, and a gossiped runtime topology map in place of static per-DC config; see [docs/multi-dc.md](docs/multi-dc.md)
 - **Token-aware Go client** - a client library that hashes keys locally and talks directly to a replica, skipping the coordinator hop
-- **Transport security** - TLS shipped: `TLS_CERT_FILE`/`TLS_KEY_FILE`/`TLS_CA_FILE` make a node serve and dial HTTPS (TLS 1.3) for client and node-to-node traffic. `TLS_REQUIRE_PEER_CERT=true` adds mTLS: node-to-node routes, including joining the ring, require a certificate from the cluster CA. `GOSSIP_KEY` authenticates gossip datagrams with HMAC-SHA256. Still open: binding a certificate to one node ID. The full posture, including what else is out of scope today, is in [docs/security.md](docs/security.md)
+- **Multi-DC follow-ups** - `EACH_QUORUM`, and a gossiped runtime topology map in place of static per-DC config; see [docs/multi-dc.md](docs/multi-dc.md)
+- **Per-node certificate identity** - with peer certificates required, any member's certificate is accepted for any node-to-node request; bind a certificate to the node ID it acts as
+
+**Known gaps, not planned yet**
+
+These are listed in [docs/security.md](docs/security.md#not-in-scope-today) so the boundary is explicit: client authentication and per-key authorization, encryption at rest, gossip confidentiality, and rate limiting beyond the request-body caps and server timeouts.
+
+**Shipped**
+
+- **TLA+ specification** - `specs/Replication.tla` models quorum writes, crash/recovery, hinted handoff, anti-entropy, tombstones and the downtime gate, and TLC checks `NoResurrection` and `Durability` exhaustively over the bounded state space (`make spec`). It proved both tombstone-GC guards load-bearing and showed that a downtime-gate wipe costs durability budget exactly as a permanent failure does - a stronger statement than the prose made. Writes fan out **per replica**, so the model admits partial delivery and a replica crashing mid-fan-out. **Trace conformance** (`make spec-trace`) closes the loop: a recorded execution of a real cluster is replayed against the model, so a spec that drifts from the implementation is caught rather than quietly becoming fiction. It caught an unrealistic event ordering on its first run, and rejects corrupted traces. See [docs/tla-spec.md](docs/tla-spec.md)
+- **Multi-DC replication** - per-DC replica counts (`REPLICATION_FACTOR_BY_DC`) drive placement, so a key keeps a full replica set in each DC, and `?consistency=local_quorum` acknowledges from the coordinator's own DC alone - a severed WAN link no longer fails those writes. Both the simulation and fault harnesses run cross-DC partition scenarios proving it. The cross-DC delivery path is hardened too: a WAN timeout budget for remote replica hops, anti-entropy paced separately across the WAN (`CROSS_DC_SYNC_EVERY`), and hints dropped undelivered escalating to a targeted repair pass rather than waiting on the background cycle. See [docs/multi-dc.md](docs/multi-dc.md)
+- **Transport security** - `TLS_CERT_FILE`/`TLS_KEY_FILE`/`TLS_CA_FILE` make a node serve and dial HTTPS (TLS 1.3) for client and node-to-node traffic. `TLS_REQUIRE_PEER_CERT=true` adds mTLS: node-to-node routes, including joining the ring, require a certificate from the cluster CA. `GOSSIP_KEY` authenticates gossip datagrams with HMAC-SHA256. The full posture, including what else is out of scope today, is in [docs/security.md](docs/security.md)

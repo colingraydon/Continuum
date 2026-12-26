@@ -118,6 +118,8 @@ to inspect a node.
 | `make bench-report` | Regenerate the published percentile dataset in `docs/data/` (run on a known machine) |
 | `make lint` | Run golangci-lint |
 | `make workflow-lint` | Run actionlint over `.github/workflows` |
+| `make vulncheck` | Run govulncheck over the module and the standard library of the toolchain `go.mod` selects |
+| `make fuzz` | Run each fuzz target for `FUZZTIME` (default 60s) |
 | `make spec` | Model-check the TLA+ specification with TLC (needs a JDK) |
 | `make spec-trace` | Record a real execution and replay it against the spec (needs a JDK) |
 | `make patch-coverage` | Diff coverage against `BASE` (default `origin/main`), the gate CI runs on PRs |
@@ -196,6 +198,7 @@ These jobs run on every push and pull request to `main` (see [docs/testing.md](t
 - **lint**: golangci-lint.
 - **bench-regression** (pull requests only): measures the CPU-bound benchmark subset at the PR's base commit and at its head, on the same runner, in alternating rounds (`scripts/bench-ab.sh`). It compares the results with `benchstat` and fails on statistically significant time regressions above 20% (`scripts/benchguard.sh`, threshold via `BENCH_REGRESSION_THRESHOLD`). The interleaving matters. If one side were measured after the other, any drift during the job would land entirely on whichever ran second and read as a one-sided regression. Only the `sec/op` table is gated, because the ring's custom `variance` and `vnodes` units are not costs. Insignificant deltas (`~`) never fail the gate. Benchmarks that are fsync-bound, that set up a cluster, or that take multiple milliseconds are excluded as too noisy or slow for CI. Run `make bench` locally for those.
 - **spec**: model-checks the TLA+ specification (`specs/Replication.tla`) with TLC. It runs no Continuum code. It enumerates every interleaving of the modelled protocol within bounded constants, so it guards the design rather than the implementation. It also replays a recorded execution of a real cluster against the model (`make spec-trace`), so the spec cannot drift from the implementation unnoticed. See [the spec docs](tla-spec.md).
+- **vulncheck**: govulncheck over the module and the standard library it builds with. The `go` directive in `go.mod` picks the toolchain, so a stale patch release shows up as standard-library findings and fails the job until the directive is bumped.
 - **workflow-lint**: actionlint over `.github/workflows`. Workflow files are configuration that GitHub parses itself. So a syntax error in one does not fail a run. It makes the workflow unreadable and no job starts, which looks identical to a green PR. This job is the only thing that turns that into a visible failure.
 
 - **patch-coverage** (pull requests only): fails when less than 80% of the changed statements in the diff are covered (`cmd/patchcov`).
@@ -217,13 +220,13 @@ These jobs run on every push and pull request to `main` (see [docs/testing.md](t
 >
 > The job binds its verdict to a specific commit (each Sonar analysis reports the git revision it ran on). It does not ask "is the branch red right now", which would read the previous commit's verdict in the seconds before the new analysis lands. Automatic Analysis skips commits with no analyzable source change, such as a docs-only merge. A commit with no analysis at all reports loudly and passes rather than failing the build.
 
-**docker** runs after all of the above pass and verifies that the image builds successfully.
+**docker** runs after `test`, `e2e-integration`, `fault-injection` and `lint` pass. It builds the image and scans it with Trivy, failing on HIGH or CRITICAL vulnerabilities that have a fix available. Unfixable ones are reported but do not fail the job.
 
 **coverage-gate** enforces a hard 90% statement-coverage floor, excluding `cmd/`, which matches the ignore list in `codecov.yml`. Codecov's own project status is advisory. This job is what gates a merge.
 
 **CodeQL** runs as a separate workflow on push, PR, and a weekly schedule (Mondays at 8am UTC). Results appear in the Security tab under Code scanning.
 
-**Dependabot** opens grouped PRs weekly for Go module and GitHub Actions dependency updates. Patch and minor updates are approved and queued for auto-merge.
+**Dependabot** opens grouped PRs weekly for Go modules, GitHub Actions, and the Docker and Docker Compose base images. Patch and minor updates are approved and queued for auto-merge.
 
 Note what "auto-merge" waits on. GitHub holds the merge for the branch's required status checks, not for every job on this page. The required set is:
 
@@ -232,9 +235,11 @@ Note what "auto-merge" waits on. GitHub holds the merge for the branch's require
 | `test`, `lint`, `e2e-integration`, `fault-injection`, `simulation`, `docker`, `workflow-lint`, `patch-coverage` | repository ruleset |
 | `coverage-gate`, `SonarCloud Code Analysis` | branch protection |
 
-Two jobs are deliberately advisory:
+Three jobs are advisory. Two of them deliberately:
 
 - `bench-regression` is statistical. Even when it is measured in interleaved rounds, it can flag a run, and blocking merges on noise is worse than reading the number.
 - `spec` postdates the ruleset and has not been added to it. Model checking is deterministic, so there is no noise argument for leaving it out. It is simply not wired in yet.
+
+- `vulncheck` is not in the ruleset either. It also runs on every push and PR, but a failure does not block a merge.
 
 This used to read "only `coverage-gate` and SonarCloud are required", which was true when written: PR #89 landed on `main` with `bench-regression` red because nothing else gated it.
