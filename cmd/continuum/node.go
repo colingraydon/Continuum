@@ -328,6 +328,16 @@ func (n *node) startRepair(ctx context.Context, discarded bool) {
 // shutdown hands data off, drains requests, and closes durable state, in the
 // order each step depends on.
 func (n *node) shutdown() {
+	// Stop taking requests first. Every write this node acknowledged is then
+	// in the store before the key push, and every hint an in-flight request
+	// buffers is in the hint store before the flush and close below.
+	log.Printf("shutdown: draining in-flight requests")
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer drainCancel()
+	if err := n.server.Shutdown(drainCtx); err != nil {
+		log.Printf("shutdown: drain error: %v", err)
+	}
+
 	log.Printf("shutdown: pushing keys to successors")
 	n.handler.PushKeysToSuccessors()
 
@@ -337,16 +347,10 @@ func (n *node) shutdown() {
 	log.Printf("shutdown: flushing pending hints to alive nodes")
 	n.handler.DeliverPendingHints()
 
-	// Persist remove records from the flush and compact the hint log before exit.
+	// Persist remove records from the flush and compact the hint log before
+	// exit. No request can store a hint any more.
 	if err := n.hints.Close(); err != nil {
 		log.Printf("shutdown: hintstore close error: %v", err)
-	}
-
-	log.Printf("shutdown: draining in-flight requests")
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer drainCancel()
-	if err := n.server.Shutdown(drainCtx); err != nil {
-		log.Printf("shutdown: drain error: %v", err)
 	}
 
 	if n.compactionDone != nil {

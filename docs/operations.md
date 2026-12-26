@@ -180,14 +180,14 @@ continuum_ring_key_lookups_total
 
 Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
-1. Pushes all locally-held keys to alive successor nodes.
-2. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3.
-3. Flushes pending hints to any currently-alive nodes.
-4. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout.
+1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged.
+2. Pushes all locally-held keys to alive successor nodes.
+3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3.
+4. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
 5. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
 6. Stops the gossip transport.
 
-The push in step 1 and the flush in step 3 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
+The push in step 2 and the flush in step 4 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
 
 The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a margin of `GCTTL`/24 (23 hours at the default), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
 
