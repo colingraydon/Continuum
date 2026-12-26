@@ -2,9 +2,12 @@ package antientropy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -32,14 +35,40 @@ type treeSnapshot struct {
 // the trees are restored from it instead of scanning every table. Any
 // mismatch, parse failure, or missing file falls back to the full rebuild —
 // the worst case is New's exact behavior. Pass "" to always rebuild.
+//
+// The snapshot is removed once read, whether or not it was used, so only a
+// clean shutdown (SaveSnapshot) leaves one. Some changes do not advance the
+// WAL sequence, such as a compaction that drops an expired tombstone. If the
+// process crashed after one, a kept snapshot would still match LastSeq and
+// restore trees that hold keys the store no longer has.
 func NewWithSnapshot(r *ring.Ring, s *store.Store, selfID string, replicationFactor int, timeout time.Duration, snapshotPath string) *Manager {
 	m := newBare(r, s, selfID, replicationFactor, timeout)
-	if snapshotPath != "" && m.RestoreSnapshot(snapshotPath) {
-		log.Printf("antientropy: restored Merkle trees from snapshot (seq %d)", s.LastSeq())
-		return m
+	if snapshotPath != "" {
+		restored := m.RestoreSnapshot(snapshotPath)
+		removeSnapshot(snapshotPath)
+		if restored {
+			log.Printf("antientropy: restored Merkle trees from snapshot (seq %d)", s.LastSeq())
+			return m
+		}
 	}
 	m.rebuild(r.GetReplicaVnodeRanges(selfID, replicationFactor), vnodeEnds(r.GetPrimaryVnodeRanges(selfID)))
 	return m
+}
+
+// removeSnapshot deletes the snapshot at path and syncs its directory so the
+// removal survives a crash. A missing file is fine. Other failures are only
+// logged: the trees in memory are correct either way, and the next clean
+// shutdown overwrites the file.
+func removeSnapshot(path string) {
+	if err := os.Remove(path); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("antientropy: remove Merkle snapshot: %v", err)
+		}
+		return
+	}
+	if err := fsutil.SyncDir(filepath.Dir(path)); err != nil {
+		log.Printf("antientropy: sync Merkle snapshot dir: %v", err)
+	}
 }
 
 // SaveSnapshot atomically writes the manager's current trees to path. Call at
