@@ -193,6 +193,20 @@ func (hs *HintStore) PendingNodes() []string {
 	return nodes
 }
 
+// Pending returns the number of hints buffered per node, for metrics. Nodes
+// with nothing buffered are omitted.
+func (hs *HintStore) Pending() map[string]int {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	out := make(map[string]int, len(hs.hints))
+	for id, hints := range hs.hints {
+		if len(hints) > 0 {
+			out[id] = len(hints)
+		}
+	}
+	return out
+}
+
 // ExpireOld removes hints older than the store's TTL. Call periodically to
 // bound memory; anti-entropy handles any keys whose hints were evicted.
 func (hs *HintStore) ExpireOld() {

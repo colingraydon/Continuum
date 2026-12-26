@@ -58,7 +58,7 @@ With `DATA_DIR` set, the hint store is backed by its own append-only log. The lo
 >
 > If a node is down long enough that a coordinator accumulates more than 10,000 hints for it, the oldest hints are evicted. Those keys will not be replayed via handoff and must rely on anti-entropy for repair. The cap prevents unbounded memory growth on the coordinator when a downstream node is down for an extended period.
 >
-> The drop is no longer silent. A hint dies undelivered in one of two ways, cap eviction or TTL expiry, and both notify a loss handler. The handler schedules a targeted anti-entropy pass against that node once gossip reports it alive. Escalating into a node that is still down would burn a full vnode sweep on connection timeouts. Without that escalation, those keys wait for the background round-robin cursor to reach their vnodes. For a remote DC, that wait is the cross-DC cadence times the vnode count. `HintStore.Lost()` exposes the per-node drop counts for metrics. See [Anti-Entropy](antientropy.md#targeted-resync-on-hint-loss).
+> The drop is no longer silent. A hint dies undelivered in one of two ways, cap eviction or TTL expiry, and both notify a loss handler. The handler schedules a targeted anti-entropy pass against that node once gossip reports it alive. Escalating into a node that is still down would burn a full vnode sweep on connection timeouts. Without that escalation, those keys wait for the background round-robin cursor to reach their vnodes. For a remote DC, that wait is the cross-DC cadence times the vnode count. `HintStore.Lost()` exposes the per-node drop counts, served as `continuum_hints_lost_total` beside `continuum_hints_pending`. See [Anti-Entropy](antientropy.md#targeted-resync-on-hint-loss).
 
 ## Design Decisions
 

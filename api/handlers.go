@@ -78,6 +78,11 @@ type HandlerConfig struct {
 	// this node's own node-to-node requests (see internal/apitoken). Every
 	// node must hold the same tokens. Empty leaves the API open.
 	APITokens apitoken.Tokens
+	// Observer receives request and key-lookup events. Nil drops them.
+	Observer Observer
+	// MetricsHandler, when non-nil, is served at GET /metrics. The node
+	// passes internal/metrics' handler; nil leaves the route unregistered.
+	MetricsHandler http.Handler
 	// MaxBodyBytes caps the JSON body a client sends to the key endpoints, and
 	// the node, gossip and replicate endpoints. It is also the effective cap
 	// on a value's size. Zero means DefaultMaxBodyBytes.
@@ -153,6 +158,9 @@ type Handler struct {
 
 	// apiTokens gate the routes; see HandlerConfig.APITokens.
 	apiTokens apitoken.Tokens
+	// observer and metricsHandler: see HandlerConfig.
+	observer       Observer
+	metricsHandler http.Handler
 
 	// scheme is "https" when node-to-node requests use TLS, else "http".
 	scheme string
@@ -187,6 +195,8 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		scheme:               NodeScheme(cfg.TLS),
 		requirePeerCert:      cfg.RequirePeerCert,
 		apiTokens:            cfg.APITokens,
+		observer:             observerOrNop(cfg.Observer),
+		metricsHandler:       cfg.MetricsHandler,
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
 		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
 	}
