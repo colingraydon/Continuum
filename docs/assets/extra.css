@@ -1,49 +1,96 @@
-/* Theme the rendered docs pages to sit in the same visual family as the
-   landing page: system fonts, a slate ground in dark mode, and the signal
-   amber as the accent/link color. The landing page (overrides/home.html)
-   carries its own scoped styles and is unaffected by anything here. */
+/* Docs pages: a quiet reading layout. White (or deep slate) ground, one
+   cobalt accent, sans text at a comfortable measure. The landing page
+   (overrides/home.html) uses the same tokens in its own scoped styles. */
 
 :root {
-  --md-text-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --md-code-font: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --cx-bg: #FFFFFF;
+  --cx-surface: #F5F6F8;
+  --cx-border: #E2E5EA;
+  --cx-ink: #16191F;
+  --cx-ink-soft: #4A5260;
+  --cx-accent: #2B4ACB;
 }
-
-/* light */
-[data-md-color-scheme="default"] {
-  --md-primary-fg-color: #10151D;
-  --md-primary-fg-color--light: #10151D;
-  --md-primary-fg-color--dark: #10151D;
-  --md-accent-fg-color: #A5620A;
-  --md-typeset-a-color: #A5620A;
-}
-
-/* dark: slate ground matching the landing */
 [data-md-color-scheme="slate"] {
-  --md-hue: 220;
-  --md-primary-fg-color: #0D1117;
-  --md-default-bg-color: #0D1117;
-  --md-accent-fg-color: #F0A93C;
-  --md-typeset-a-color: #F0A93C;
+  --cx-bg: #121418;
+  --cx-surface: #1A1D23;
+  --cx-border: #2A2E36;
+  --cx-ink: #E6E8EC;
+  --cx-ink-soft: #A4AAB5;
+  --cx-accent: #8EA2FF;
 }
 
-/* mono, tightly-tracked headings echo the landing's display type */
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--cx-bg);
+  --md-default-fg-color: var(--cx-ink);
+  --md-default-fg-color--light: var(--cx-ink-soft);
+  --md-typeset-color: var(--cx-ink);
+  /* the header takes the page ground instead of a colored bar */
+  --md-primary-fg-color: var(--cx-bg);
+  --md-primary-fg-color--light: var(--cx-bg);
+  --md-primary-fg-color--dark: var(--cx-bg);
+  --md-primary-bg-color: var(--cx-ink);
+  --md-primary-bg-color--light: var(--cx-ink-soft);
+  --md-accent-fg-color: var(--cx-accent);
+  --md-typeset-a-color: var(--cx-accent);
+  --md-code-bg-color: var(--cx-surface);
+  --md-footer-bg-color: var(--cx-bg);
+  --md-footer-bg-color--dark: var(--cx-bg);
+  --md-footer-fg-color: var(--cx-ink-soft);
+  --md-footer-fg-color--light: var(--cx-ink-soft);
+  --md-footer-fg-color--lighter: var(--cx-ink-soft);
+}
+
+.md-header {
+  border-bottom: 1px solid var(--cx-border);
+  box-shadow: none;
+}
+.md-header__title { font-weight: 600; }
+.md-footer, .md-footer-meta { border-top: 1px solid var(--cx-border); }
+
+/* reading measure: about 70 characters of body text */
+.md-content__inner { max-width: 46rem; }
+
+.md-typeset {
+  font-size: 0.86rem;
+  line-height: 1.72;
+}
 .md-typeset h1,
 .md-typeset h2,
 .md-typeset h3 {
-  font-family: var(--md-code-font);
-  letter-spacing: -0.015em;
+  color: var(--cx-ink);
   font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.md-typeset h1 { font-size: 2rem; margin-bottom: 1.2rem; }
+.md-typeset h2 { font-size: 1.35rem; margin-top: 2.4rem; }
+.md-typeset h3 { font-size: 1.05rem; }
+
+.md-typeset a { text-underline-offset: 0.18em; }
+.md-typeset a:hover { text-decoration: underline; }
+
+.md-typeset code { border-radius: 4px; }
+.md-typeset pre > code { border: 1px solid var(--cx-border); border-radius: 6px; }
+
+.md-typeset table:not([class]) {
+  border: 1px solid var(--cx-border);
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 0.8rem;
+}
+.md-typeset table:not([class]) th { background: var(--cx-surface); font-weight: 600; }
+
+.md-typeset blockquote {
+  border-left: 2px solid var(--cx-accent);
+  color: var(--cx-ink-soft);
 }
 
-.md-header__title,
-.md-nav__title {
-  font-family: var(--md-code-font);
-  letter-spacing: 0.01em;
-}
-
-/* amber accent on the active nav item and inline code */
 .md-nav__link--active,
 .md-nav__link:focus,
-.md-nav__link:hover {
-  color: var(--md-accent-fg-color);
-}
+.md-nav__link:hover { color: var(--cx-accent); }
+
+/* search field: a quiet surface instead of Material's tinted bar */
+.md-search__input { background-color: var(--cx-surface); color: var(--cx-ink); }
+.md-search__input::placeholder,
+.md-search__icon { color: var(--cx-ink-soft); }
