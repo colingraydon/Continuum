@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,7 +47,7 @@ func NewWithSnapshot(r *ring.Ring, s *store.Store, selfID string, replicationFac
 		restored := m.RestoreSnapshot(snapshotPath)
 		removeSnapshot(snapshotPath)
 		if restored {
-			log.Printf("antientropy: restored Merkle trees from snapshot (seq %d)", s.LastSeq())
+			slog.Info("antientropy: restored Merkle trees from snapshot", "seq", s.LastSeq())
 			return m
 		}
 	}
@@ -62,12 +62,12 @@ func NewWithSnapshot(r *ring.Ring, s *store.Store, selfID string, replicationFac
 func removeSnapshot(path string) {
 	if err := os.Remove(path); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("antientropy: remove Merkle snapshot: %v", err)
+			slog.Warn("antientropy: remove Merkle snapshot failed", "err", err)
 		}
 		return
 	}
 	if err := fsutil.SyncDir(filepath.Dir(path)); err != nil {
-		log.Printf("antientropy: sync Merkle snapshot dir: %v", err)
+		slog.Warn("antientropy: sync Merkle snapshot dir failed", "err", err)
 	}
 }
 
@@ -107,11 +107,11 @@ func (m *Manager) RestoreSnapshot(path string) bool {
 	}
 	var snap treeSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
-		log.Printf("antientropy: snapshot unreadable, rebuilding: %v", err)
+		slog.Warn("antientropy: snapshot unreadable, rebuilding", "err", err)
 		return false
 	}
 	if snap.LastSeq != m.s.LastSeq() {
-		log.Printf("antientropy: snapshot at seq %d but store recovered to %d; rebuilding", snap.LastSeq, m.s.LastSeq())
+		slog.Warn("antientropy: snapshot sequence differs from recovered store; rebuilding", "snapshot_seq", snap.LastSeq, "store_seq", m.s.LastSeq())
 		return false
 	}
 
@@ -120,7 +120,7 @@ func (m *Manager) RestoreSnapshot(path string) bool {
 	for _, vr := range snap.Ranges {
 		entries, ok := snap.Trees[strconv.FormatUint(uint64(vr.End), 10)]
 		if !ok {
-			log.Printf("antientropy: snapshot missing tree for vnode %d; rebuilding", vr.End)
+			slog.Warn("antientropy: snapshot missing tree for vnode; rebuilding", "vnode", vr.End)
 			return false
 		}
 		t := merkle.New()

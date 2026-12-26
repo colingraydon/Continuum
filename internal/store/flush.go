@@ -3,7 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,7 +54,7 @@ func (s *Store) Flush() error {
 // the WAL, and the frozen memtable is retained so the next write retries.
 func (s *Store) flushIfNeeded() {
 	if err := s.flush(false); err != nil {
-		log.Printf("store: flush failed (will retry): %v", err)
+		slog.Error("store: flush failed (will retry)", "err", err)
 	}
 }
 

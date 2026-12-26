@@ -4,8 +4,7 @@ package sim
 
 import (
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
 	"math/rand"
 	"os"
 	"strconv"
@@ -14,11 +13,11 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Node logs (gossip transitions, sync failures) are production log.Printf
+	// Node logs (gossip transitions, sync failures) are production slog
 	// calls; a multi-node in-process cluster makes them a firehose. SIM_LOG=1
 	// keeps them for debugging a specific seed.
 	if os.Getenv("SIM_LOG") == "" {
-		log.SetOutput(io.Discard)
+		slog.SetDefault(slog.New(slog.DiscardHandler))
 	}
 	os.Exit(m.Run())
 }

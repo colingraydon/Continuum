@@ -2,7 +2,7 @@ package api
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,7 +16,7 @@ func (h *Handler) handleReplicaRead(w http.ResponseWriter, key string) {
 	resp := NodeResponse{ID: h.selfID, Status: h.nodeStatus(h.selfID)}
 	entry, ok, err := h.store.Get(key)
 	if err != nil {
-		log.Printf("replica read %s: %v", key, err)
+		slog.Error("read: replica read failed", "key", key, "err", err)
 		http.Error(w, errLocalRead, http.StatusInternalServerError)
 		return
 	}

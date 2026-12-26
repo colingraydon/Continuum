@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -548,9 +547,7 @@ func TestWarnIfMemoryOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Arrange: capture the log.
-			var buf strings.Builder
-			log.SetOutput(&buf)
-			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			buf := captureLogs(t)
 
 			// Act
 			warnIfMemoryOnly(tc.dataDir)

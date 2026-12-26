@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -28,13 +28,13 @@ var (
 // returns an error only when ctx ends first; the caller must then stay
 // bootstrapping.
 func (h *Handler) Bootstrap(ctx context.Context) error {
-	log.Printf("migration: bootstrapping primary vnode ranges")
+	slog.Info("migration: bootstrapping primary vnode ranges")
 	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
 		return h.ring.GetPrimaryVnodeRanges(h.selfID)
 	}); err != nil {
 		return err
 	}
-	log.Printf("migration: bootstrap complete")
+	slog.Info("migration: bootstrap complete")
 	return nil
 }
 
@@ -47,13 +47,13 @@ func (h *Handler) Bootstrap(ctx context.Context) error {
 // flag clears (fault-harness finding #10). Failed ranges are retried as in
 // Bootstrap.
 func (h *Handler) BootstrapReplicaRanges(ctx context.Context) error {
-	log.Printf("migration: re-bootstrapping replica vnode ranges after data discard")
+	slog.Info("migration: re-bootstrapping replica vnode ranges after data discard")
 	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
 		return h.ring.GetReplicaVnodeRanges(h.selfID, h.replicationFactor)
 	}); err != nil {
 		return err
 	}
-	log.Printf("migration: replica-range bootstrap complete")
+	slog.Info("migration: replica-range bootstrap complete")
 	return nil
 }
 
@@ -69,7 +69,7 @@ func (h *Handler) pullUntilComplete(ctx context.Context, ranges func() []ring.Vn
 		if failed == 0 {
 			return nil
 		}
-		log.Printf("migration: %d vnode ranges failed to pull; retrying in %v", failed, wait)
+		slog.Warn("migration: vnode ranges failed to pull; retrying", "failed", failed, "wait", wait)
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("migration: %d vnode ranges not pulled: %w", failed, ctx.Err())
@@ -108,7 +108,7 @@ func (h *Handler) pullRangeFromAll(before *ring.Ring, vr ring.VnodeRange) bool {
 	ok := true
 	for _, src := range before.GetReplicationNodesForHash(vr.End, h.replicationFactor) {
 		if err := h.pullVnodeRange(src.Address, vr.End); err != nil {
-			log.Printf("migration: pull vnode %d from %s: %v", vr.End, src.ID, err)
+			slog.Warn("migration: pull vnode failed", "vnode", vr.End, "source", src.ID, "err", err)
 			ok = false
 		}
 	}
@@ -151,7 +151,7 @@ func (h *Handler) pullVnodeRange(srcAddr string, vnodeHash uint32) error {
 func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[string]map[string][]SyncSibling) {
 	entry, ok, err := h.store.Get(key)
 	if err != nil {
-		log.Printf("migration: read %s: %v", key, err)
+		slog.Error("migration: read failed", "key", key, "err", err)
 		return
 	}
 	if !ok {
@@ -182,17 +182,17 @@ func (h *Handler) PushKeysToSuccessors() {
 	toPush := make(map[string]map[string][]SyncSibling) // addr → key → siblings
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
-		log.Printf("migration: push scan failed: %v", err)
+		slog.Error("migration: push scan failed", "err", err)
 		return
 	}
 	for key := range hashes {
 		h.collectKeyForPush(after, key, toPush)
 	}
 
-	log.Printf("migration: pushing keys to %d successor nodes", len(toPush))
+	slog.Info("migration: pushing keys to successor nodes", "successors", len(toPush))
 	for addr, entries := range toPush {
 		if err := h.migPushSyncEntries(addr, entries); err != nil {
-			log.Printf("migration: push to %s failed: %v", addr, err)
+			slog.Warn("migration: push failed", "addr", addr, "err", err)
 		}
 	}
 }
@@ -205,7 +205,7 @@ func (h *Handler) CleanupStaleKeys() {
 	evicted := 0
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
-		log.Printf("migration: cleanup scan failed: %v", err)
+		slog.Error("migration: cleanup scan failed", "err", err)
 		return
 	}
 	for key := range hashes {
@@ -219,14 +219,14 @@ func (h *Handler) CleanupStaleKeys() {
 		}
 		if !owned {
 			if err := h.store.Evict(key); err != nil {
-				log.Printf("migration: evict %s: %v", key, err)
+				slog.Error("migration: evict failed", "key", key, "err", err)
 				continue
 			}
 			evicted++
 		}
 	}
 	if evicted > 0 {
-		log.Printf("migration: evicted %d stale keys after ring change", evicted)
+		slog.Info("migration: evicted stale keys after ring change", "evicted", evicted)
 	}
 }
 

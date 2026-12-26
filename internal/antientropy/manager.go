@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
@@ -206,7 +206,7 @@ func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32)
 
 	hashes, err := m.s.KeyHashes()
 	if err != nil {
-		log.Printf("antientropy: rebuild scan failed: %v", err)
+		slog.Error("antientropy: rebuild scan failed", "err", err)
 	} else {
 		m.replayScan(hashes)
 	}
@@ -280,7 +280,7 @@ func (m *Manager) maybeRebuild() {
 	if same {
 		return
 	}
-	log.Printf("antientropy: replicated ranges changed (%d vnodes); rebuilding trees", len(replicaRanges))
+	slog.Info("antientropy: replicated ranges changed; rebuilding trees", "vnodes", len(replicaRanges))
 	m.rebuild(replicaRanges, vnodeEnds(m.r.GetPrimaryVnodeRanges(m.selfID)))
 }
 
@@ -380,7 +380,7 @@ func (m *Manager) runGC() {
 	m.mu.RUnlock()
 	purged, err := m.s.GCTombstones(ttl)
 	if err != nil {
-		log.Printf("antientropy: GC failed: %v", err)
+		slog.Error("antientropy: GC failed", "err", err)
 		return
 	}
 	for _, key := range purged {
@@ -388,7 +388,7 @@ func (m *Manager) runGC() {
 	}
 	m.obs().TombstonesPurged(len(purged))
 	if len(purged) > 0 {
-		log.Printf("antientropy: GC purged %d tombstones", len(purged))
+		slog.Info("antientropy: GC purged tombstones", "tombstones", len(purged))
 	}
 }
 
@@ -435,7 +435,7 @@ func (m *Manager) syncRound() {
 			continue
 		}
 		if err := m.syncWithReplica(node.Address, end, tree); err != nil {
-			log.Printf("antientropy: sync with %s vnode %d: %v", node.ID, end, err)
+			slog.Warn("antientropy: sync failed", "node", node.ID, "vnode", end, "err", err)
 		}
 	}
 }
@@ -484,13 +484,13 @@ func (m *Manager) ResyncWithNode(nodeID, address string) {
 			continue
 		}
 		if err := m.syncWithReplica(address, end, tree); err != nil {
-			log.Printf("antientropy: resync with %s vnode %d: %v", nodeID, end, err)
+			slog.Warn("antientropy: resync failed", "node", nodeID, "vnode", end, "err", err)
 			failed++
 			continue
 		}
 		synced++
 	}
-	log.Printf("antientropy: resync with %s complete: %d vnodes synced, %d failed", nodeID, synced, failed)
+	slog.Info("antientropy: resync complete", "node", nodeID, "synced", synced, "failed", failed)
 }
 
 // replicates reports whether nodeID is in the replica set for this vnode.
@@ -524,7 +524,7 @@ func (m *Manager) snapshotBucketEntries(localKeys []string) map[string][]syncSib
 	for _, key := range localKeys {
 		entry, ok, err := m.s.Get(key)
 		if err != nil {
-			log.Printf("antientropy: snapshot read %s: %v", key, err)
+			slog.Error("antientropy: snapshot read failed", "key", key, "err", err)
 			continue
 		}
 		if ok {
@@ -573,7 +573,7 @@ func (m *Manager) applyBucketEntries(entries map[string][]syncSibling) {
 				err = m.s.Put(key, sib.Value, v)
 			}
 			if err != nil {
-				log.Printf("antientropy: apply %s: %v", key, err)
+				slog.Error("antientropy: apply failed", "key", key, "err", err)
 			}
 		}
 	}

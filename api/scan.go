@@ -3,7 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -92,7 +92,7 @@ func (h *Handler) ScanKeys(w http.ResponseWriter, req *http.Request) {
 func (h *Handler) localScan(w http.ResponseWriter, params scanParams) {
 	items, err := h.store.Scan(params.prefix, params.after, params.limit)
 	if err != nil {
-		log.Printf("scan: local scan failed: %v", err)
+		slog.Error("scan: local scan failed", "err", err)
 		http.Error(w, errLocalRead, http.StatusInternalServerError)
 		return
 	}
@@ -145,7 +145,7 @@ func (h *Handler) coordinatorScan(w http.ResponseWriter, params scanParams) {
 	for range members {
 		r := <-results
 		if r.err != nil {
-			log.Printf("scan: node %s failed: %v", r.nodeID, r.err)
+			slog.Warn("scan: node failed", "node", r.nodeID, "err", r.err)
 			http.Error(w, "scan requires all alive nodes; node "+r.nodeID+" failed", http.StatusServiceUnavailable)
 			return
 		}

@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"sort"
 	"time"
@@ -109,7 +109,7 @@ func (hs *HintStore) Close() error {
 		return nil
 	}
 	if err := hs.log.rewrite(hs.hints); err != nil {
-		log.Printf("hintstore: compact on close failed: %v", err)
+		slog.Error("hintstore: compact on close failed", "err", err)
 	}
 	return hs.log.w.Close()
 }
@@ -123,7 +123,7 @@ func (hs *HintStore) maybeCompact() {
 		return
 	}
 	if err := hs.log.rewrite(hs.hints); err != nil {
-		log.Printf("hintstore: compaction failed: %v", err)
+		slog.Error("hintstore: compaction failed", "err", err)
 	}
 }
 
@@ -131,7 +131,7 @@ func (l *hintLog) appendStore(nodeID string, sh storedHint) uint64 {
 	l.appendsSinceComp++
 	seq, err := l.w.Append(encodeStore(nodeID, sh))
 	if err != nil {
-		log.Printf("hintstore: append store record failed: %v", err)
+		slog.Error("hintstore: append store record failed", "err", err)
 		return 0
 	}
 	return seq
@@ -141,7 +141,7 @@ func (l *hintLog) appendRemove(nodeID string, seqs []uint64) uint64 {
 	l.appendsSinceComp++
 	seq, err := l.w.Append(encodeRemove(nodeID, seqs))
 	if err != nil {
-		log.Printf("hintstore: append remove record failed: %v", err)
+		slog.Error("hintstore: append remove record failed", "err", err)
 		return 0
 	}
 	return seq

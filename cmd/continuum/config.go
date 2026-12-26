@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"net"
 	"os"
@@ -66,6 +66,9 @@ type config struct {
 	tls tlsconf.Files
 	// gossipKeys authenticate gossip datagrams; nil leaves them unsigned.
 	gossipKeys [][]byte
+	// logFormat (LOG_FORMAT) and logLevel (LOG_LEVEL) shape the node's logs.
+	logFormat string
+	logLevel  slog.Level
 }
 
 // envParser reads numeric settings from the environment. An unset or empty
@@ -231,18 +234,19 @@ func resolveDefaultConsistency(level string, multiDC, explicitQuorums bool) (str
 	return level, nil
 }
 
-// loadConfig reads the node's configuration from the environment. Any
-// invalid setting is fatal.
+// loadConfig reads the node's configuration from the environment and
+// installs the configured default logger. Any invalid setting is fatal.
 func loadConfig() config {
 	cfg, err := parseConfig()
 	if err != nil {
-		log.Fatal(err)
+		fatal("config: invalid configuration", "err", err)
 	}
+	slog.SetDefault(slog.New(newLogHandler(os.Stderr, cfg.logFormat, cfg.logLevel)))
 	if len(cfg.apiTokens) > 0 && cfg.tls.Cert == "" {
-		log.Print("WARNING: API_TOKEN is set without TLS, so the token crosses the network in plaintext")
+		slog.Warn("WARNING: API_TOKEN is set without TLS, so the token crosses the network in plaintext")
 	}
 	if cfg.defaultConsistency != "" {
-		log.Printf("key requests without ?consistency= use %s", cfg.defaultConsistency)
+		slog.Info("key requests without ?consistency= use the default consistency", "consistency", cfg.defaultConsistency)
 	}
 	return cfg
 }
@@ -285,6 +289,9 @@ func parseConfig() (config, error) {
 		return config{}, err
 	}
 	if err := cfg.loadSecurity(); err != nil {
+		return config{}, err
+	}
+	if err := cfg.loadLogging(); err != nil {
 		return config{}, err
 	}
 	if err := validateSafetyWindows(cfg.gcTTL, cfg.hintTTL); err != nil {
@@ -347,6 +354,16 @@ func (c *config) loadReplication(e *envParser) error {
 	c.readQuorum = readQuorum
 	c.defaultConsistency = defaultConsistency
 	return nil
+}
+
+// loadLogging fills the log format and level.
+func (c *config) loadLogging() error {
+	var err error
+	if c.logFormat, err = parseLogFormat(getEnvString("LOG_FORMAT", "")); err != nil {
+		return err
+	}
+	c.logLevel, err = parseLogLevel(getEnvString("LOG_LEVEL", ""))
+	return err
 }
 
 // loadSecurity fills the TLS files, gossip keys and API tokens.

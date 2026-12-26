@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -175,7 +175,7 @@ func finishSnapshotMigration(s *store.Store, snapDir string) error {
 	if err := clearDirFiles(snapDir); err != nil {
 		return err
 	}
-	log.Printf("persist: migrated legacy snapshot to sstable")
+	slog.Info("persist: migrated legacy snapshot to sstable")
 	return nil
 }
 
@@ -219,10 +219,10 @@ func downtimeGateFired(m persistMeta, hasMeta bool, gcTTL time.Duration) bool {
 
 func logDowntimeGate(m persistMeta, hasMeta bool, gcTTL time.Duration) {
 	if hasMeta {
-		log.Printf("persist: node was last alive %v ago > GCTTL %v minus %v margin; discarding local data and re-bootstrapping",
-			time.Since(m.lastAlive()).Round(time.Second), gcTTL, gateMargin(gcTTL))
+		slog.Warn("persist: node was last alive longer ago than GCTTL minus margin; discarding local data and re-bootstrapping",
+			"last_alive_ago", time.Since(m.lastAlive()).Round(time.Second), "gc_ttl", gcTTL, "margin", gateMargin(gcTTL))
 	} else {
-		log.Printf("persist: no prior meta; starting fresh")
+		slog.Info("persist: no prior meta; starting fresh")
 	}
 }
 
@@ -243,8 +243,8 @@ func loadSnapshotIfPresent(s *store.Store, snapDir, nodeID string) (uint64, bool
 	if err != nil {
 		return 0, false, fmt.Errorf("persist: load snapshot: %w", err)
 	}
-	log.Printf("persist: loaded legacy snapshot epoch=%d sequence_at=%d entries=%d",
-		hdr.Epoch, hdr.SequenceAt, hdr.EntryCount)
+	slog.Info("persist: loaded legacy snapshot",
+		"epoch", hdr.Epoch, "sequence_at", hdr.SequenceAt, "entries", hdr.EntryCount)
 	return hdr.SequenceAt, true, nil
 }
 
@@ -259,10 +259,10 @@ func replayWALSegments(s *store.Store, walDir string, skipBelow uint64) error {
 		return fmt.Errorf("persist: replay: %w", err)
 	}
 	if r.TornTail() {
-		log.Printf("persist: torn tail detected at WAL end; will be truncated on next open")
+		slog.Warn("persist: torn tail detected at WAL end; will be truncated on next open")
 	}
 	if lastSeq > skipBelow {
-		log.Printf("persist: replayed WAL through seq %d (skipped <= %d)", lastSeq, skipBelow)
+		slog.Info("persist: replayed WAL", "through_seq", lastSeq, "skipped_through", skipBelow)
 	}
 	return nil
 }

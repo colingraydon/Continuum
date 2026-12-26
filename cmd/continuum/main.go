@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"log"
+	"log/slog"
 	"net/http"
 	"os/signal"
 	"path/filepath"
@@ -74,7 +74,7 @@ func loadNodeTLS(files tlsconf.Files) (server, client *tls.Config, err error) {
 // the pointer is populated after NewHandler returns.
 func makeMemberChangeCallback(r *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
 	return func(m *gossip.Member, status gossip.MemberStatus) {
-		log.Printf("member %s status changed to %s", m.ID, status)
+		slog.Info("member status changed", "member", m.ID, "status", status)
 		switch status {
 		case gossip.MemberAlive:
 			r.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
@@ -83,7 +83,7 @@ func makeMemberChangeCallback(r *ring.Ring, hptr *atomic.Pointer[api.Handler]) f
 			}
 		case gossip.MemberDead:
 			r.RemoveNode(m.ID)
-			log.Printf("removed dead member %s from ring", m.ID)
+			slog.Info("removed dead member from ring", "member", m.ID)
 		case gossip.MemberBootstrapped:
 			if h := hptr.Load(); h != nil {
 				go h.CleanupStaleKeys()
@@ -118,15 +118,15 @@ func restorePersistedIncarnation(dataDir string, ml *gossip.MemberList) {
 	incStore := newIncarnationStore(dataDir)
 	next := incStore.load() + 1
 	if err := incStore.store(next); err != nil {
-		log.Fatalf("gossip: persist incarnation: %v", err)
+		fatal("gossip: persist incarnation failed", "err", err)
 	}
 	ml.SetSelfIncarnation(next)
 	ml.SetIncarnationSink(func(v uint64) {
 		if err := incStore.store(v); err != nil {
-			log.Printf("gossip: persist incarnation %d: %v", v, err)
+			slog.Error("gossip: persist incarnation failed", "incarnation", v, "err", err)
 		}
 	})
-	log.Printf("gossip: restored incarnation %d", next)
+	slog.Info("gossip: restored incarnation", "incarnation", next)
 }
 
 // openHintStore returns a crash-durable hint store backed by DATA_DIR/hints
@@ -139,7 +139,7 @@ func openHintStore(dataDir string, capPerNode int, ttl time.Duration) *hintstore
 	}
 	hs, err := hintstore.NewPersistent(filepath.Join(dataDir, "hints"), capPerNode, ttl)
 	if err != nil {
-		log.Fatalf("hintstore: open failed: %v", err)
+		fatal("hintstore: open failed", "err", err)
 	}
 	return hs
 }
@@ -238,7 +238,7 @@ func compactFully(ctx context.Context, s *store.Store, gcTTL time.Duration) {
 		}
 		merged, err := s.Compact(gcTTL)
 		if err != nil {
-			log.Printf("store: compaction failed: %v", err)
+			slog.Error("store: compaction failed", "err", err)
 			return
 		}
 		if !merged {
@@ -258,7 +258,7 @@ func main() {
 	r := newRing(cfg)
 	n.hints = openHintStore(cfg.dataDir, cfg.hintCapPerNode, cfg.hintTTL)
 	if err := n.metrics.RegisterHints(n.hints.Pending, n.hints.Lost); err != nil {
-		log.Fatalf("metrics: hints: %v", err)
+		fatal("metrics: register hints failed", "err", err)
 	}
 
 	var hptr atomic.Pointer[api.Handler]
@@ -278,7 +278,7 @@ func main() {
 
 	serverTLS, clientTLS, err := loadNodeTLS(cfg.tls)
 	if err != nil {
-		log.Fatalf("tls: %v", err)
+		fatal("tls: load failed", "err", err)
 	}
 	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath, n.metrics)
 	n.startHandler(r, clientTLS)

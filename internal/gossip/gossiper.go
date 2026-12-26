@@ -3,7 +3,7 @@ package gossip
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand"
 	"net"
 	"time"
@@ -89,7 +89,7 @@ func (g *Gossiper) gossipRound() {
 
 	for _, peer := range peers {
 		if err := g.transport.Send(g.peerGossipAddr(peer), msg); err != nil {
-			log.Printf("failed to gossip to peer %s: %v", peer.ID, err)
+			slog.Warn("gossip: send to peer failed", "peer", peer.ID, "err", err)
 		}
 	}
 }
@@ -158,7 +158,7 @@ func (g *Gossiper) replyTo(msg *GossipMessage) {
 		Members: g.memberList.GetAll(),
 	}
 	if err := g.transport.Send(addr, reply); err != nil {
-		log.Printf("failed to reply to bootstrap from %s: %v", msg.From, err)
+		slog.Warn("gossip: reply to bootstrap failed", "from", msg.From, "err", err)
 	}
 }
 
@@ -248,7 +248,7 @@ func (g *Gossiper) NotifyDead() {
 
 	for _, peer := range peers {
 		if err := g.transport.Send(g.peerGossipAddr(peer), msg); err != nil {
-			log.Printf("shutdown: failed to notify peer %s: %v", peer.ID, err)
+			slog.Warn("shutdown: notify peer failed", "peer", peer.ID, "err", err)
 		}
 	}
 }
@@ -265,7 +265,7 @@ func (g *Gossiper) Bootstrap(seedNodes []string) {
 	for _, addr := range seedNodes {
 		gossipAddr := fmt.Sprintf("%s:%s", gossipHost(addr), g.gossipPort)
 		if err := g.transport.Send(gossipAddr, msg); err != nil {
-			log.Printf("failed to bootstrap from seed %s: %v", addr, err)
+			slog.Warn("gossip: bootstrap from seed failed", "seed", addr, "err", err)
 		}
 	}
 }
