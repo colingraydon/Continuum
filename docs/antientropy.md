@@ -59,6 +59,10 @@ The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-
 
 Each vnode comparison with a replica counts once in `continuum_antientropy_vnode_syncs_total`, labeled `in_sync`, `repaired` or `failed`. `continuum_antientropy_keys_pushed_total` counts the entries sent to replicas during repair, and `continuum_antientropy_tombstones_purged_total` counts tombstones removed by GC. A steady stream of `repaired` means replicas keep diverging, for example because writes keep missing a replica. A rising `failed` count means a replica is unreachable for sync. See [Operations](operations.md#prometheus-metrics).
 
+### Metrics
+
+Each vnode comparison with a replica counts once in `continuum_antientropy_vnode_syncs_total`, labeled `in_sync`, `repaired` or `failed`. `continuum_antientropy_keys_pushed_total` counts the entries sent to replicas during repair, and `continuum_antientropy_tombstones_purged_total` counts tombstones removed by GC. A steady stream of `repaired` means replicas keep diverging, for example because writes keep missing a replica. A rising `failed` count means a replica is unreachable for sync. See [Operations](operations.md#prometheus-metrics).
+
 ## Design Decisions
 
 ### Primary-Driven Sync over Gossip-Driven Sync
