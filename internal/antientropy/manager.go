@@ -74,6 +74,13 @@ type Manager struct {
 	rounds uint64
 	// scheme is "https" once SetTLS is called, else "http".
 	scheme string
+	// rebuildMu serializes rebuilds. touched is non-nil only while a rebuild
+	// runs: it holds keys that Update or RemoveFromTrees changed since the
+	// rebuild installed its empty trees. It is swapped under m.mu (write) and
+	// added to under m.mu (read) plus touchMu.
+	rebuildMu sync.Mutex
+	touchMu   sync.Mutex
+	touched   map[string]struct{}
 }
 
 func New(r *ring.Ring, s *store.Store, selfID string, replicationFactor int, timeout time.Duration) *Manager {
@@ -171,7 +178,18 @@ func (m *Manager) SetHTTPTransport(rt http.RoundTripper) {
 // the sync order to the primary subset, and repopulates the trees from the
 // current store state (one full scan). Called at startup and whenever a sync
 // round observes that membership changed the replicated range set.
+//
+// Writes keep arriving through Update and RemoveFromTrees while the scan
+// runs, and they land in the new trees. The scan may have read a key before
+// such a write, so its hash for that key can be older than the tree's. Those
+// keys are recorded in m.touched, and the replay skips them: the last
+// callback for a key always reflects the store's latest state.
 func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32) {
+	// Serialize rebuilds: an older scan replayed into a newer rebuild's trees
+	// would bypass that rebuild's touched set.
+	m.rebuildMu.Lock()
+	defer m.rebuildMu.Unlock()
+
 	m.mu.Lock()
 	m.trees = make(map[uint32]*merkle.Tree, len(replicaRanges))
 	m.ranges = make(map[uint32]ring.VnodeRange, len(replicaRanges))
@@ -183,16 +201,67 @@ func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32)
 	copy(m.order, primaryEnds)
 	sort.Slice(m.order, func(i, j int) bool { return m.order[i] < m.order[j] })
 	m.cursor = 0
+	m.touched = make(map[string]struct{})
 	m.mu.Unlock()
 
 	hashes, err := m.s.KeyHashes()
 	if err != nil {
 		log.Printf("antientropy: rebuild scan failed: %v", err)
+	} else {
+		m.replayScan(hashes)
+	}
+
+	m.mu.Lock()
+	m.touched = nil
+	m.mu.Unlock()
+}
+
+// rebuildReplayBatch bounds how many keys replayScan installs per hold of the
+// write lock, so a large replay does not stall writers for the whole scan.
+const rebuildReplayBatch = 1024
+
+// replayScan installs scanned hashes into the trees, skipping keys a
+// callback has changed since the rebuild started. It holds m.mu for writing
+// while it checks and sets each batch, so no Update or RemoveFromTrees can
+// run between the touched check and the tree write.
+func (m *Manager) replayScan(hashes map[string]uint32) {
+	n := 0
+	m.mu.Lock()
+	for key, hash := range hashes {
+		if _, ok := m.touched[key]; !ok {
+			if tree := m.treeForLocked(merkle.HashKey(key)); tree != nil {
+				tree.Update(key, hash)
+			}
+		}
+		if n++; n%rebuildReplayBatch == 0 {
+			m.mu.Unlock()
+			m.mu.Lock()
+		}
+	}
+	m.mu.Unlock()
+}
+
+// treeForLocked returns the tree whose range holds keyHash, or nil. Caller
+// holds m.mu.
+func (m *Manager) treeForLocked(keyHash uint32) *merkle.Tree {
+	for end, vr := range m.ranges {
+		if vr.Contains(keyHash) {
+			return m.trees[end]
+		}
+	}
+	return nil
+}
+
+// markTouchedLocked records key as changed during a rebuild, so the rebuild's
+// replay does not overwrite it. No-op outside a rebuild. Caller holds m.mu
+// for reading; touchMu serializes concurrent callers.
+func (m *Manager) markTouchedLocked(key string) {
+	if m.touched == nil {
 		return
 	}
-	for key, hash := range hashes {
-		m.Update(key, hash)
-	}
+	m.touchMu.Lock()
+	m.touched[key] = struct{}{}
+	m.touchMu.Unlock()
 }
 
 // maybeRebuild recomputes the replicated ranges from the current ring and
@@ -273,14 +342,11 @@ func rangesEqual(cur map[uint32]ring.VnodeRange, next []ring.VnodeRange) bool {
 // Keys not belonging to any primary range are ignored (replicas don't maintain
 // trees; they serve sync state on-the-fly from the store).
 func (m *Manager) Update(key string, hash uint32) {
-	keyHash := merkle.HashKey(key)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for end, vr := range m.ranges {
-		if vr.Contains(keyHash) {
-			m.trees[end].Update(key, hash)
-			return
-		}
+	if tree := m.treeForLocked(merkle.HashKey(key)); tree != nil {
+		tree.Update(key, hash)
+		m.markTouchedLocked(key)
 	}
 }
 
@@ -329,14 +395,11 @@ func (m *Manager) runGC() {
 // RemoveFromTrees removes key from whichever primary vnode tree owns it.
 // Called by the store's onEvict callback when a key is evicted during cleanup.
 func (m *Manager) RemoveFromTrees(key string) {
-	keyHash := merkle.HashKey(key)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for end, vr := range m.ranges {
-		if vr.Contains(keyHash) {
-			m.trees[end].Remove(key)
-			return
-		}
+	if tree := m.treeForLocked(merkle.HashKey(key)); tree != nil {
+		tree.Remove(key)
+		m.markTouchedLocked(key)
 	}
 }
 

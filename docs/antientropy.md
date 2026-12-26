@@ -127,6 +127,8 @@ The choice: each sync tick re-derives the ranges this node replicates from the r
 
 Ranges were previously computed once at startup, so a node that started alone considered itself primary for the whole keyspace forever (another fault-harness finding). Comparing the range set is cheap enough to do every tick. The expensive scan only runs on actual membership events, which are rare.
 
+Writes keep arriving while the scan runs, and they update the new trees as usual. The scan may have read a key before such a write, so its hash for that key can be older than the one the tree already holds. The rebuild therefore records every key that a write or eviction touches during the scan, and its replay skips those keys. Without this, the replay could put back the stale hash, and a replica that also missed the newer write would then compare equal and never be repaired.
+
 The tradeoff: a rebuild discards incremental tree state and rescans the store, which is O(total data). A future refinement could diff the old and new range sets and move only the affected keys.
 
 ### Tree Snapshots on Clean Shutdown
