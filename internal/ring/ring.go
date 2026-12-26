@@ -14,6 +14,9 @@ type Ring struct {
 	nodes       map[string]*Node
 	replicas    int
 	vnodeCounts map[string]int
+	// vnodeHashes caches each node's vnode positions, so removal needs no
+	// rehashing under the write lock.
+	vnodeHashes map[string][]uint32
 	keyCounts   map[string]*atomic.Int64
 	onUpdate    func(nodeCount, vnodeCount int)
 	// dcFactors, when non-empty, replaces the cluster-wide replication factor
@@ -30,6 +33,7 @@ func NewRing(replicas int) *Ring {
 		nodes:       make(map[string]*Node),
 		replicas:    replicas,
 		vnodeCounts: make(map[string]int),
+		vnodeHashes: make(map[string][]uint32),
 		keyCounts:   make(map[string]*atomic.Int64),
 		onUpdate:    func(nodeCount, vnodeCount int) { /* no-op until caller registers a callback */ },
 	}
@@ -89,6 +93,7 @@ func (r *Ring) AddZonedNodeDC(id, address, dc, zone string, weight float64) {
 	if vnodes < 1 {
 		vnodes = 1
 	}
+	hashes := vnodeHashes(id, vnodes)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -96,15 +101,16 @@ func (r *Ring) AddZonedNodeDC(id, address, dc, zone string, weight float64) {
 	// Re-adding an existing node (a metadata refresh from gossip) must clear
 	// its old vnodes first: a lowered weight would otherwise leave orphaned
 	// vnodes in the tree beyond the new count.
-	if old, exists := r.nodes[id]; exists {
-		r.tree.Remove(old, r.vnodeCounts[id])
+	if _, exists := r.nodes[id]; exists {
+		r.tree.removeHashes(id, r.vnodeHashes[id])
 	}
 
 	node := &Node{ID: id, Address: address, DC: dc, Zone: zone}
 	r.nodes[id] = node
 	r.vnodeCounts[id] = vnodes
+	r.vnodeHashes[id] = hashes
 	r.keyCounts[id] = &atomic.Int64{}
-	r.tree.Insert(node, vnodes)
+	r.tree.insertHashes(node, hashes)
 	r.onUpdate(len(r.nodes), r.tree.Tree.Size())
 }
 
@@ -112,14 +118,14 @@ func (r *Ring) RemoveNode(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	node, exists := r.nodes[id]
-	if !exists {
+	if _, exists := r.nodes[id]; !exists {
 		return
 	}
 
-	r.tree.Remove(node, r.vnodeCounts[id])
+	r.tree.removeHashes(id, r.vnodeHashes[id])
 	delete(r.nodes, id)
 	delete(r.vnodeCounts, id)
+	delete(r.vnodeHashes, id)
 	delete(r.keyCounts, id)
 	r.onUpdate(len(r.nodes), r.tree.Tree.Size())
 }
