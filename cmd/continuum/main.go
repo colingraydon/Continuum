@@ -575,7 +575,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("tls: %v", err)
 	}
-	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath)
+	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath, n.metrics)
 	n.startHandler(r, clientTLS)
 	hptr.Store(n.handler)
 

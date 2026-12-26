@@ -76,3 +76,21 @@ func scrape(t *testing.T, n *testNode) string {
 	}
 	return string(body)
 }
+
+// TestProcessMetricsReportAntiEntropy runs a two-node RF=2 cluster on a fast
+// sync interval and waits for the anti-entropy series on /metrics, which
+// proves main wires the manager to the node's registry.
+func TestProcessMetricsReportAntiEntropy(t *testing.T) {
+	env := []string{"REPLICATION_FACTOR=2", "WRITE_QUORUM=2", "READ_QUORUM=1", "SYNC_INTERVAL_MS=200"}
+	n1, n2 := startNode(t, env...), startNode(t, env...)
+	mesh(t, n1, n2)
+
+	want := `continuum_antientropy_vnode_syncs_total{result="in_sync"}`
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(scrape(t, n1), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics never showed %s", want)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
