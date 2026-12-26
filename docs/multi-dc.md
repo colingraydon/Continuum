@@ -137,7 +137,8 @@ WAN rather than merely work on a LAN.
 ### One timeout budget per failure domain
 
 A replica hop to another DC gets `CROSS_DC_REPLICA_TIMEOUT_MS` (default 2s)
-instead of `REPLICA_TIMEOUT_MS` (default 500ms). A single budget for both had a
+instead of `REPLICA_TIMEOUT_MS` (default 500ms). When it is unset and
+`REPLICA_TIMEOUT_MS` is above 2s, it follows `REPLICA_TIMEOUT_MS`. A single budget for both had a
 quiet cost. A cross-continent round trip routinely exceeds a budget sized for a
 rack neighbour. So healthy remote replicas timed out as a matter of course, and
 their writes were buffered as hints and retried later. That paid the WAN twice
