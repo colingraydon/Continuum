@@ -331,7 +331,10 @@ func (c *cluster) fullRingOnce() bool {
 
 // --- fault operations -------------------------------------------------------
 
-// kill SIGKILLs the node: no graceful shutdown, no push-on-leave, no meta.json.
+// kill SIGKILLs the node: no graceful shutdown, no push-on-leave, no final
+// meta.json. The node's alive heartbeat is on record, so a plain restart
+// recovers its data from disk. Call outlastGCWindow before the restart to
+// make it come back wiped instead.
 func (c *cluster) kill(n *node) {
 	c.t.Helper()
 	n.mu.Lock()
@@ -343,6 +346,17 @@ func (c *cluster) kill(n *node) {
 	_ = n.cmd.Wait()
 	n.running = false
 	n.paused = false
+}
+
+// outlastGCWindow backdates a stopped node's meta.json so it reads as last
+// alive 25h ago, past the 24h tombstone GC window. The downtime gate then
+// discards its data on restart and it rejoins as bootstrapping: the
+// long-outage path, compressed into a test.
+func (c *cluster) outlastGCWindow(n *node) {
+	c.t.Helper()
+	if err := harness.BackdateMeta(n.dataDir, 25*time.Hour, "last_alive", "last_clean_shutdown"); err != nil {
+		c.t.Fatalf("backdate meta for %s: %v", n.id, err)
+	}
 }
 
 func (c *cluster) killQuiet(n *node) {

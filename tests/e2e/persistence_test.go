@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/tests/harness"
 )
 
 // startPersistentNode launches a node with a fixed SELF_ID and DATA_DIR.
@@ -102,9 +104,11 @@ func TestPersistence_SingleNodeSurvivesRestart(t *testing.T) {
 }
 
 func TestPersistence_RecoversFromWALOnlyAfterCrash(t *testing.T) {
-	// SIGKILL skips graceful shutdown so no snapshot is written; only the WAL
-	// (which is fsynced on every write) carries the state. Recovery must
-	// rebuild the store from the WAL alone.
+	// SIGKILL skips graceful shutdown, so only the WAL (fsynced on every
+	// write) carries the state, and meta.json holds only the alive
+	// heartbeat. This node has never shut down cleanly. The downtime gate
+	// used to treat that as an unbounded outage and wipe the data; it now
+	// measures from the heartbeat, so recovery rebuilds the store from the WAL.
 	dataDir := t.TempDir()
 	selfID := "crash-node"
 
@@ -112,13 +116,63 @@ func TestPersistence_RecoversFromWALOnlyAfterCrash(t *testing.T) {
 	if code := n.put(t, "k", "before-crash"); code != http.StatusNoContent {
 		t.Fatalf("put: status %d", code)
 	}
+	waitAliveHeartbeat(t, dataDir)
+	crash(t, n)
 
-	if err := n.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatalf("SIGKILL: %v", err)
+	n2 := startPersistentNode(t, selfID, dataDir)
+	if nr, code := n2.get(t, "k"); code != http.StatusOK || nr.Value != "before-crash" {
+		t.Fatalf("k after crash restart: code=%d value=%q, want 200 before-crash", code, nr.Value)
 	}
-	_ = n.cmd.Wait()
+}
 
-	// No meta.json was written so the downtime gate trips and discards data.
+// A node that ran longer than the GC window since its last clean shutdown and
+// then crashed was only down for a moment. It must keep its data. Before the
+// heartbeat, the gate measured from the clean shutdown and wiped it.
+func TestPersistence_CrashLongAfterCleanShutdownKeepsData(t *testing.T) {
+	dataDir := t.TempDir()
+	selfID := "long-run-node"
+
+	n := startPersistentNode(t, selfID, dataDir)
+	if code := n.put(t, "k", "v1"); code != http.StatusNoContent {
+		t.Fatalf("put: status %d", code)
+	}
+	stopGracefully(t, n)
+
+	n2 := startPersistentNode(t, selfID, dataDir)
+	if code := n2.put(t, "k2", "v2"); code != http.StatusNoContent {
+		t.Fatalf("put k2: status %d", code)
+	}
+	crash(t, n2)
+
+	// Make the clean shutdown 25h old, so the run that just crashed lasted
+	// longer than the 24h GC window. Its heartbeat stays recent.
+	backdate(t, dataDir, "last_clean_shutdown")
+
+	n3 := startPersistentNode(t, selfID, dataDir)
+	for key, want := range map[string]string{"k": "v1", "k2": "v2"} {
+		if nr, code := n3.get(t, key); code != http.StatusOK || nr.Value != want {
+			t.Fatalf("%s after crash restart: code=%d value=%q, want 200 %q", key, code, nr.Value, want)
+		}
+	}
+}
+
+// The gate still fails closed: a node that was really down longer than the
+// GC window discards its data and re-bootstraps rather than risk resurrecting
+// deleted keys.
+func TestPersistence_LongOutageDiscardsData(t *testing.T) {
+	dataDir := t.TempDir()
+	selfID := "long-outage-node"
+
+	n := startPersistentNode(t, selfID, dataDir)
+	if code := n.put(t, "k", "before-outage"); code != http.StatusNoContent {
+		t.Fatalf("put: status %d", code)
+	}
+	waitAliveHeartbeat(t, dataDir)
+	crash(t, n)
+
+	// The node was last alive 25h ago: past the 24h GC window.
+	backdate(t, dataDir, "last_alive", "last_clean_shutdown")
+
 	// The node rejoins as bootstrapping (its store can no longer vouch for
 	// its replica ranges — finding #10) and, having no peers to repair from,
 	// serves 503 until the standalone grace period expires. After that, GET
@@ -130,7 +184,7 @@ func TestPersistence_RecoversFromWALOnlyAfterCrash(t *testing.T) {
 		nr, code := n2.get(t, "k")
 		if code == http.StatusOK {
 			if nr.Value != "" {
-				t.Fatalf("crashed node should re-bootstrap empty; got value=%q", nr.Value)
+				t.Fatalf("node down past the GC window should re-bootstrap empty; got value=%q", nr.Value)
 			}
 			return
 		}
@@ -141,5 +195,43 @@ func TestPersistence_RecoversFromWALOnlyAfterCrash(t *testing.T) {
 			t.Fatal("node never exited the standalone bootstrapping grace period")
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// crash SIGKILLs the node: no graceful shutdown and no finalize.
+func crash(t *testing.T, n *testNode) {
+	t.Helper()
+	if err := n.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL %s: %v", n.id, err)
+	}
+	_ = n.cmd.Wait()
+}
+
+// waitAliveHeartbeat waits until meta.json records last_alive. The node
+// writes it before serving, so this normally returns at once.
+func waitAliveHeartbeat(t *testing.T, dataDir string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m, ok, err := harness.ReadMeta(dataDir)
+		if err != nil {
+			t.Fatalf("read meta: %v", err)
+		}
+		if ok && m["last_alive"] != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("meta.json never recorded last_alive")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// backdate makes the named meta.json timestamps read as 25h old, past the
+// 24h GC window, while the node is down.
+func backdate(t *testing.T, dataDir string, fields ...string) {
+	t.Helper()
+	if err := harness.BackdateMeta(dataDir, 25*time.Hour, fields...); err != nil {
+		t.Fatalf("backdate meta: %v", err)
 	}
 }

@@ -75,11 +75,11 @@ checker verifies that the history is per-key linearizable. See
 
 | Test | Fault | What it proves |
 | ---- | ----- | -------------- |
-| `ReplicaCrashRestartUnderLoad` | SIGKILL + restart mid-workload | Quorum keeps accepting writes; wiped node refills; no acked write lost |
+| `ReplicaCrashRestartUnderLoad` | SIGKILL + restart past the GC window, mid-workload | Quorum keeps accepting writes; wiped node refills; no acked write lost |
 | `CrashRecoveryFromWALAndTables` | clean stop, then SIGKILL | Recovery from SSTables + WAL tail, incl. tombstones and overwrites |
 | `HungReplicaTimeoutsAndRecovery` | SIGSTOP 8s | Replica-timeout path buffers hints; suspect→alive transition delivers them |
 | `AsymmetricPartitionHeals` | inbound blackhole 14s | Both sides keep writing; membership self-heals; siblings from the split merge everywhere |
-| `HintLogSurvivesCoordinatorCrash` | blackhole replica, SIGKILL coordinator | Persistent hint log replays after crash and repairs the replica with anti-entropy disabled |
+| `HintLogSurvivesCoordinatorCrash` | blackhole replica, SIGKILL coordinator, restart past the GC window | Persistent hint log replays after crash and repairs the replica with anti-entropy disabled |
 | `DecommissionPushesKeysToSuccessors` | SIGTERM | Push-on-leave moves solely-held keys to successors, no anti-entropy needed |
 | `QuorumLossThenClampedAvailability` | SIGKILL 2 of 3 | Writes 503 while gossip still believes the dead nodes alive, then resume once the healthy set shrinks (suspect verdict) |
 | `GossipPacketLossStability` | 40% gossip drop | No false death verdicts; data path unaffected |
@@ -213,6 +213,9 @@ New scenarios compose from the same pieces:
 - `newCluster` sets the per-test topology and quorum config.
 - Fault primitives on `cluster`/`node` (`kill`, `shutdown`, `pause`, `resume`,
   `restart`, `isolate`, `heal`, proxy latency and drop knobs) inject faults.
+  A killed node restarts with its data. Call `outlastGCWindow` between
+  `kill` and `restart` to make it come back wiped by the downtime gate, as
+  if it had been down past the GC window.
 - `newWorkload` generates load with history.
 - `newCASWorkload` + `verifyLinearizable` produce porcupine-checked CAS
   histories.

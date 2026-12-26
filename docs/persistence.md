@@ -21,7 +21,7 @@ Before this work every layer held state in memory only. A graceful single-node r
 
 ```
 DATA_DIR/
-  meta.json                  node_id, last_clean_shutdown, latest_seq
+  meta.json                  node_id, last_clean_shutdown, last_alive, latest_seq
   incarnation                gossip epoch (decimal uint64); advanced each restart
   merkle.json                Merkle tree snapshot from the last clean shutdown,
                              stamped with the WAL sequence it covers
@@ -104,7 +104,7 @@ Key invariants:
 ## Recovery flow
 
 1. Read `meta.json`. If `node_id != SELF_ID`, refuse to start. This prevents accidental data-dir reuse across nodes.
-2. Downtime gate: if `now - last_clean_shutdown > gcTTL` OR meta is missing, skip steps 3–6. Clear data files and return an empty store. When the clear actually discarded data, the node rejoins as bootstrapping. A bootstrapping node is excluded from read sets and from paxos CAS voting. It waits for peers, pulls its entire replica set back via `BootstrapReplicaRanges()`, and only then clears the flag. (Fault-harness finding #10 was a wiped node that still voted with absent state, which let serial reads merge to stale history. A wiped node with no peers within a grace period serves standalone.) A crash does not update `last_clean_shutdown`, so a crashed node recovers normally as long as its last clean shutdown is within `gcTTL`. See "Tombstone GC safety" below.
+2. Downtime gate: if `now - max(last_alive, last_clean_shutdown) > gcTTL - gcTTL/24` (23 h of the 24 h window) OR meta is missing, skip steps 3–6. Clear data files and return an empty store. When the clear actually discarded data, the node rejoins as bootstrapping. A bootstrapping node is excluded from read sets and from paxos CAS voting. It waits for peers, pulls its entire replica set back via `BootstrapReplicaRanges()`, and only then clears the flag. (Fault-harness finding #10 was a wiped node that still voted with absent state, which let serial reads merge to stale history. A wiped node with no peers within a grace period serves standalone.) A running node refreshes `last_alive` every minute, so a crashed node recovers normally unless it was actually down for most of `gcTTL`. See "Tombstone GC safety" below.
 3. Clean up any `*.sst.tmp` (and legacy `*.snap.tmp`) left from a crashed flush.
 4. Open every `tables/*.sst`, newest first. Set `applied_seq` to the highest table name. Legacy migration: if there are no tables but a v1 snapshot exists, load it as memtable contents and use its `sequence_at` instead. After step 6 it is flushed out as the first SSTable, and the snap files are removed.
 5. Walk `wal/` segments in sequence order. For each record:
@@ -138,7 +138,9 @@ After `FlushHints` and HTTP drain, `finalize()`:
 
 1. `Flush()` the memtable to a final SSTable (truncates covered WAL segments).
 2. Close table readers and the WAL.
-3. Write meta with `last_clean_shutdown = now`, fsync.
+3. Write meta with `last_clean_shutdown = now` (and `last_alive = now`), fsync.
+
+While the node runs, an alive heartbeat rewrites meta with `last_alive = now` once a minute, keeping `last_clean_shutdown` as it was. Every meta write fsyncs the temp file before renaming it into place, so a crash cannot leave an empty `meta.json`, which would fail recovery.
 
 ## Tombstone GC safety
 
@@ -148,9 +150,15 @@ The current 1-hour `gcTTL` rests on an implicit assumption: that no node is down
 
 Cassandra's `gc_grace_seconds` approach relies on an operator invariant. Here the recovery flow enforces the invariant in code instead:
 
-- On graceful shutdown, write `last_clean_shutdown` into `meta.json`.
-- On startup, compare against `gcTTL`. If exceeded (or meta is missing), refuse to load local data. The node clears its data files and re-enters bootstrapping. It stays excluded from read sets and paxos CAS voting until it has pulled its entire replica set back via `BootstrapReplicaRanges()`, not just its primary ranges. A wiped node vouches for every key it replicates, so voting with absent state would merge reads to stale history (fault-harness finding #10).
+- While the node runs with valid local data, write `last_alive` into `meta.json` once a minute. On graceful shutdown, write `last_clean_shutdown` (and `last_alive`). The heartbeat starts only once local data is valid: right after recovery, or after bootstrapping ends for a joining or wiped node. A crash mid-bootstrap therefore leaves the old timestamps in place, and the gate fires again on restart.
+- On startup, measure downtime from the later of the two timestamps and compare it against `gcTTL` minus a margin of `gcTTL/24` (one hour of 24). If exceeded (or meta is missing), refuse to load local data. The node clears its data files and re-enters bootstrapping. It stays excluded from read sets and paxos CAS voting until it has pulled its entire replica set back via `BootstrapReplicaRanges()`, not just its primary ranges. A wiped node vouches for every key it replicates, so voting with absent state would merge reads to stale history (fault-harness finding #10).
 - Bump `gcTTL` from 1 h → 24 h. That covers realistic outages without letting tombstones accumulate indefinitely.
+
+Why the heartbeat. The gate first measured from `last_clean_shutdown` alone, which only a graceful shutdown wrote. That measured the wrong thing. A node that ran for more than `gcTTL` and then crashed discarded all of its data on restart, even after a ten-second outage. A node that had never shut down cleanly discarded its data on every crash restart. A whole-cluster power loss after a day of uptime would have wiped every node. The heartbeat measures how long the node was actually down. It can overstate downtime by up to a minute, which errs toward discarding.
+
+Why the margin. Measuring from the clean shutdown always overstated downtime, so it covered one case that an exact measure does not. A tombstone written just before a crash may not have reached this node yet. If the node then stays down until peers GC that tombstone, it comes back without it. Firing an hour early keeps that safe as long as a live replica receives a tombstone within an hour of its write, which is far above the 30-second anti-entropy interval.
+
+What the heartbeat does not cover. A node that keeps running but is partitioned from its peers for longer than `gcTTL` keeps heartbeating, so the gate does not fire for it. That gap is not new: the gate only ever ran at startup, so it never covered a node that did not restart.
 
 Trade-off: a node down longer than `gcTTL` discards its *entire* local dataset. Cassandra has the same risk when `nodetool repair` is forgotten. We just fail closed automatically instead of resurrecting.
 

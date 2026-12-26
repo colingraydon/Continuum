@@ -179,7 +179,7 @@ Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in
 
 The push in step 1 and the flush in step 3 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
 
-Step 5 is what makes the downtime gate work, because the gate compares `last_clean_shutdown` against `GCTTL` on the next start. A node that crashes still recovers by opening its SSTables and replaying the WAL tail, as long as its last clean shutdown is within `GCTTL`. If the last clean shutdown is older than `GCTTL` (or `meta.json` is missing entirely), the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged.
+The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a one-hour margin (23 hours), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
 
 ## CI Pipeline
 

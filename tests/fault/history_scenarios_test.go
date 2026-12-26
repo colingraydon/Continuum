@@ -34,14 +34,14 @@ func TestFault_LinearizableCASHealthy(t *testing.T) {
 }
 
 // Scenario 12: concurrent CAS writers while a node is killed and later
-// restarted. While a replica is down the remaining two of three still form a
+// restarted as if down past the GC window. While a replica is down the remaining two of three still form a
 // majority, so CAS stays available, and the full history — across the kill,
 // the downtime-gate wipe, and the repair — must linearize per key.
 //
 // This scenario has earned its keep twice. Under the primary-serialized
 // design it reproduced finding #7 (churn moved the primary role without
 // moving the state). After paxos closed that, it surfaced finding #10: the
-// SIGKILL restart trips the downtime gate, so the node rejoined with an
+// restart tripped the downtime gate, so the node rejoined with an
 // empty store while still voting in CAS quorums — and with commits acked at
 // majority, a committed value could be down to one store copy, letting a
 // serial-read majority of {wiped node, the replica the commit never
@@ -60,7 +60,8 @@ func TestFault_LinearizableCASAcrossPrimaryFailover(t *testing.T) {
 
 	time.Sleep(6 * time.Second) // long enough for suspect -> dead -> new primary
 
-	t.Logf("restarting %s", victim.id)
+	t.Logf("restarting %s past the GC window", victim.id)
+	c.outlastGCWindow(victim)
 	c.restart(victim)
 	time.Sleep(4 * time.Second) // old primary reclaims its ranges
 

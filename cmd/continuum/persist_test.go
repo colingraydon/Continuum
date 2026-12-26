@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -138,9 +139,10 @@ func TestRecoverStore_DowntimeGateDiscardsData(t *testing.T) {
 		t.Fatalf("finalize: %v", err)
 	}
 
-	// Backdate last_clean_shutdown well past the TTL.
+	// Backdate both timestamps well past the TTL: the node was down that long.
 	prior, _, _ := readPersistMeta(filepath.Join(dir, metaFile))
 	prior.LastCleanShutdown = time.Now().Add(-25 * time.Hour)
+	prior.LastAlive = prior.LastCleanShutdown
 	if err := writePersistMeta(filepath.Join(dir, metaFile), prior); err != nil {
 		t.Fatalf("writeMeta: %v", err)
 	}
@@ -201,7 +203,8 @@ func TestFinalize_NilReceiverNoOp(t *testing.T) {
 }
 
 func TestRecoverStore_CrashWithoutFinalizeDiscardsData(t *testing.T) {
-	// Simulate: writes go through the WAL, process crashes before finalize.
+	// Simulate: writes go through the WAL, process crashes before finalize
+	// and before any alive heartbeat (as a bootstrapping node would).
 	// Recovery has no meta → downtime gate fires → data is discarded.
 	dir := t.TempDir()
 	s, p, err := recoverStore(dir, "node-A", time.Hour, 1<<20, 0)
@@ -345,4 +348,189 @@ func TestRecoverStore_MigratesLegacySnapshot(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("snap dir should be empty after migration, found %d entries", len(entries))
 	}
+}
+
+// crashWAL mimics SIGKILL for a store opened by recoverStore: the kernel
+// reaps the WAL fd, and finalize never runs.
+func crashWAL(t *testing.T, p *persistence) {
+	t.Helper()
+	if err := p.w.Close(); err != nil {
+		t.Fatalf("wal close: %v", err)
+	}
+}
+
+func mustRecover(t *testing.T, dir string) (*store.Store, *persistence) {
+	t.Helper()
+	s, p, err := recoverStore(dir, "node-A", time.Hour, 1<<20, 0)
+	if err != nil {
+		t.Fatalf("recoverStore: %v", err)
+	}
+	return s, p
+}
+
+func mustPut(t *testing.T, s *store.Store, key string) {
+	t.Helper()
+	if err := s.Put(key, "v", vc(map[string]uint64{"a": 1})); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+}
+
+func assertKept(t *testing.T, dir, key string) {
+	t.Helper()
+	s, p := mustRecover(t, dir)
+	defer p.finalize()
+	if e, ok, _ := s.Get(key); !ok || e.Siblings[0].Value != "v" {
+		t.Fatalf("%s should survive the restart; got ok=%v entry=%v", key, ok, e)
+	}
+	if p.discardedData {
+		t.Fatal("downtime gate fired on a short outage")
+	}
+}
+
+// The bug this guards: the gate used to measure from the last clean
+// shutdown only, so a node that had never shut down cleanly lost all of its
+// data on every crash restart.
+func TestRecoverStore_CrashAfterMarkAliveKeepsData(t *testing.T) {
+	dir := t.TempDir()
+	s, p := mustRecover(t, dir)
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("markAlive: %v", err)
+	}
+	mustPut(t, s, "k")
+	crashWAL(t, p)
+	assertKept(t, dir, "k")
+}
+
+// The other half of the bug: a node up longer than the TTL since its last
+// clean shutdown lost its data on a crash, however short the outage.
+func TestRecoverStore_CrashLongAfterCleanShutdownKeepsData(t *testing.T) {
+	dir := t.TempDir()
+	s, p := mustRecover(t, dir)
+	mustPut(t, s, "k")
+	if err := p.finalize(); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+
+	s, p = mustRecover(t, dir)
+	mustPut(t, s, "k2")
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("markAlive: %v", err)
+	}
+	crashWAL(t, p)
+
+	// The run lasted 25h: the clean shutdown is old, the heartbeat is recent.
+	path := filepath.Join(dir, metaFile)
+	m, _, _ := readPersistMeta(path)
+	m.LastCleanShutdown = time.Now().Add(-25 * time.Hour)
+	if err := writePersistMeta(path, m); err != nil {
+		t.Fatalf("writeMeta: %v", err)
+	}
+	assertKept(t, dir, "k")
+	assertKept(t, dir, "k2")
+}
+
+func TestDowntimeGateFired(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-25 * time.Hour)
+	recent := now.Add(-time.Minute)
+	cases := []struct {
+		name    string
+		m       persistMeta
+		hasMeta bool
+		want    bool
+	}{
+		{"no meta", persistMeta{}, false, true},
+		{"meta without timestamps", persistMeta{NodeID: "a"}, true, true},
+		{"recent clean shutdown, pre-heartbeat format", persistMeta{LastCleanShutdown: recent}, true, false},
+		{"old clean shutdown, pre-heartbeat format", persistMeta{LastCleanShutdown: old}, true, true},
+		{"old clean shutdown, recent heartbeat", persistMeta{LastCleanShutdown: old, LastAlive: recent}, true, false},
+		{"recent clean shutdown, old heartbeat", persistMeta{LastCleanShutdown: recent, LastAlive: old}, true, false},
+		{"heartbeat only, recent", persistMeta{LastAlive: recent}, true, false},
+		{"both old", persistMeta{LastCleanShutdown: old, LastAlive: old}, true, true},
+		// The margin: down 23.5h of a 24h window still fires.
+		{"inside the margin", persistMeta{LastAlive: now.Add(-23*time.Hour - 30*time.Minute)}, true, true},
+		{"just outside the margin", persistMeta{LastAlive: now.Add(-22*time.Hour - 30*time.Minute)}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := downtimeGateFired(tc.m, tc.hasMeta, 24*time.Hour); got != tc.want {
+				t.Fatalf("downtimeGateFired = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarkAlive_PreservesLastCleanShutdown(t *testing.T) {
+	dir := t.TempDir()
+	_, p := mustRecover(t, dir)
+	if err := p.finalize(); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	path := filepath.Join(dir, metaFile)
+	before, _, _ := readPersistMeta(path)
+
+	_, p = mustRecover(t, dir)
+	defer p.finalize()
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("markAlive: %v", err)
+	}
+	after, _, _ := readPersistMeta(path)
+	if !after.LastCleanShutdown.Equal(before.LastCleanShutdown) {
+		t.Fatalf("last_clean_shutdown changed: %v -> %v", before.LastCleanShutdown, after.LastCleanShutdown)
+	}
+	if !after.LastAlive.After(before.LastCleanShutdown) {
+		t.Fatalf("last_alive %v not after the prior clean shutdown %v", after.LastAlive, before.LastCleanShutdown)
+	}
+	if after.NodeID != "node-A" {
+		t.Fatalf("node_id = %q", after.NodeID)
+	}
+}
+
+func TestMarkAlive_AfterFinalizeIsNoOp(t *testing.T) {
+	dir := t.TempDir()
+	_, p := mustRecover(t, dir)
+	if err := p.finalize(); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	path := filepath.Join(dir, metaFile)
+	before, _, _ := readPersistMeta(path)
+	time.Sleep(5 * time.Millisecond)
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("markAlive after finalize: %v", err)
+	}
+	after, _, _ := readPersistMeta(path)
+	if !after.LastAlive.Equal(before.LastAlive) {
+		t.Fatalf("heartbeat after finalize rewrote meta: %v -> %v", before.LastAlive, after.LastAlive)
+	}
+}
+
+func TestMarkAlive_NilReceiverNoOp(t *testing.T) {
+	var p *persistence
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("nil markAlive: %v", err)
+	}
+}
+
+func TestMarkAlive_WriteErrorReturned(t *testing.T) {
+	dir := t.TempDir()
+	_, p := mustRecover(t, dir)
+	defer crashWAL(t, p)
+	p.dataDir = filepath.Join(dir, "missing")
+	if err := p.markAlive(); err == nil {
+		t.Fatal("markAlive into a missing dir succeeded")
+	}
+}
+
+func TestStartAliveHeartbeat_WritesBeforeReturning(t *testing.T) {
+	dir := t.TempDir()
+	_, p := mustRecover(t, dir)
+	defer p.finalize()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startAliveHeartbeat(ctx, p)
+	m, ok, err := readPersistMeta(filepath.Join(dir, metaFile))
+	if err != nil || !ok || m.LastAlive.IsZero() {
+		t.Fatalf("no heartbeat on record after start: ok=%v err=%v meta=%+v", ok, err, m)
+	}
+	startAliveHeartbeat(ctx, nil) // memory-only mode: no-op
 }
