@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -533,4 +534,30 @@ func TestStartAliveHeartbeat_WritesBeforeReturning(t *testing.T) {
 		t.Fatalf("no heartbeat on record after start: ok=%v err=%v meta=%+v", ok, err, m)
 	}
 	startAliveHeartbeat(ctx, nil) // memory-only mode: no-op
+}
+
+func TestWarnIfMemoryOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dataDir  string
+		wantWarn bool
+	}{
+		{"memory-only", "", true},
+		{"persistent", "/var/lib/continuum", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange: capture the log.
+			var buf strings.Builder
+			log.SetOutput(&buf)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			// Act
+			warnIfMemoryOnly(tc.dataDir)
+
+			// Assert
+			if got := strings.Contains(buf.String(), memoryOnlyWarning); got != tc.wantWarn {
+				t.Errorf("warning logged = %v, want %v; log: %q", got, tc.wantWarn, buf.String())
+			}
+		})
+	}
 }

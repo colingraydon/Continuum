@@ -273,3 +273,18 @@ func TestStore_SetTombstoneAge(t *testing.T) {
 		t.Fatalf("expected key purged after SetTombstoneAge, got %v", purged)
 	}
 }
+
+func TestStore_Persistent(t *testing.T) {
+	s := New()
+	if s.Persistent() {
+		t.Error("new store reports persistent, want memory-only")
+	}
+	s.SetWAL(&failingWAL{})
+	if !s.Persistent() {
+		t.Error("store with a WAL reports memory-only, want persistent")
+	}
+	s.SetWAL(nil)
+	if s.Persistent() {
+		t.Error("store after SetWAL(nil) reports persistent, want memory-only")
+	}
+}

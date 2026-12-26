@@ -155,6 +155,14 @@ func (s *Store) SetWAL(w WAL) {
 	s.wal = w
 }
 
+// Persistent reports whether writes go through a WAL. False means
+// memory-only: every write is lost when the process exits.
+func (s *Store) Persistent() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.wal != nil
+}
+
 // SetBlockCache installs a shared SSTable block cache attached to every
 // table reader the store opens. Call once at startup, before OpenTables and
 // before any flush or compaction can run; a nil cache disables caching.
