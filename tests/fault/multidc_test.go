@@ -21,10 +21,19 @@ const (
 
 func newMultiDCCluster(t *testing.T) *cluster {
 	t.Helper()
+	return newMultiDCClusterQuorums(t, false)
+}
+
+// newMultiDCClusterQuorums is newMultiDCCluster with the choice of leaving
+// WRITE_QUORUM/READ_QUORUM unset, as an operator who sets only the DC table
+// would.
+func newMultiDCClusterQuorums(t *testing.T, unsetQuorums bool) *cluster {
+	t.Helper()
 	c := newCluster(t, clusterConfig{
 		nodes:         6,
 		dcs:           []string{dcEast, dcEast, dcEast, dcWest, dcWest, dcWest},
 		dcReplication: map[string]int{dcEast: 3, dcWest: 3},
+		unsetQuorums:  unsetQuorums,
 	})
 	c.waitDCsPropagated(t, 30*time.Second)
 	return c
@@ -181,6 +190,38 @@ func TestFault_RemoteDCOutage_LocalQuorumStaysAvailable(t *testing.T) {
 	// anything about cross-DC delivery.
 	waitKeysOnDC(t, c, keys, dcWest, 90*time.Second)
 	verifyConvergence(t, c, keys, 90*time.Second)
+}
+
+// Scenario: the same whole-DC outage, against requests that name no
+// consistency level on a cluster configured only with the DC table. The
+// process default must be local_quorum: with the cluster-wide majority of the
+// summed RF (4 of 6) every such request would need eu-west and fail.
+func TestFault_RemoteDCOutage_DefaultConsistencyStaysAvailable(t *testing.T) {
+	c := newMultiDCClusterQuorums(t, true)
+	east := c.nodesInDC(dcEast)[0]
+
+	// Arrange: take eu-west down entirely, and let gossip catch up.
+	t.Logf("isolating all of %s", dcWest)
+	c.isolateDC(dcWest)
+	t.Cleanup(func() { c.healDC(dcWest) })
+	time.Sleep(5 * time.Second)
+
+	// Act + Assert: writes and reads with no ?consistency= keep working.
+	for i := 0; i < 10; i++ {
+		key := fmt.Sprintf("dcdefault-%d", i)
+		if code, err := c.put(east, key, "v", nil); err != nil || code != http.StatusNoContent {
+			t.Fatalf("%s: default write got %d (%v), want 204 with %s down", key, code, err, dcWest)
+		}
+		if _, code, err := c.get(east, key); err != nil || code != http.StatusOK {
+			t.Fatalf("%s: default read got %d (%v), want 200 with %s down", key, code, err, dcWest)
+		}
+	}
+
+	// Assert the precondition, so the pass above is not vacuous: the outage
+	// is real, because an explicit cluster-wide quorum still fails.
+	if code, err := c.putConsistency(east, "dcdefault-cluster", "v", "quorum"); err != nil || code != http.StatusServiceUnavailable {
+		t.Errorf("cluster quorum write got %d (%v), want 503 with %s down", code, err, dcWest)
+	}
 }
 
 // waitKeysOnDC waits until every key is held by some node in dc.

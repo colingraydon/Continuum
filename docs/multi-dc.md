@@ -205,7 +205,18 @@ if `SELF_DC` is empty or unlisted. See
 [operations](operations.md#environment-variables) for the full variable
 reference.
 
-Clients then opt into DC-scoped acknowledgement per request:
+With this configuration and no `WRITE_QUORUM`, `READ_QUORUM` or
+`DEFAULT_CONSISTENCY`, a key request that names no level uses `local_quorum`.
+The cluster-wide default would be a majority of the summed RF, 4 of 6 here, so
+every default request would wait for an ack from the other DC and fail while
+that DC is down. `TestFault_RemoteDCOutage_DefaultConsistencyStaysAvailable`
+pins this default. The tradeoff is that a default read in one DC can miss a
+default write accepted in the other until replication catches up. If you need
+cross-DC read-your-writes by default, set `DEFAULT_CONSISTENCY=quorum`. If you
+set `WRITE_QUORUM` or `READ_QUORUM`, those numeric quorums stay the default, as
+they were before.
+
+Clients can also choose DC-scoped acknowledgement per request:
 
 ```
 PUT /keys/cart?consistency=local_quorum

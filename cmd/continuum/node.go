@@ -198,6 +198,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		ReplicationFactor:     cfg.replicationFactor,
 		WriteQuorum:           cfg.writeQuorum,
 		ReadQuorum:            cfg.readQuorum,
+		DefaultConsistency:    cfg.defaultConsistency,
 		ReplicaTimeout:        cfg.replicaTimeout,
 		CrossDCReplicaTimeout: cfg.crossDCReplicaTimeout,
 		MaxBodyBytes:          cfg.maxBodyBytes,

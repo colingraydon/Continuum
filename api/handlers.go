@@ -46,7 +46,12 @@ type HandlerConfig struct {
 	ReplicationFactor int
 	WriteQuorum       int
 	ReadQuorum        int
-	ReplicaTimeout    time.Duration
+	// DefaultConsistency, when non-empty, is the consistency level for key
+	// requests that do not pass ?consistency=, in place of WriteQuorum and
+	// ReadQuorum. Callers validate it with ValidateDefaultConsistency. Empty
+	// keeps the numeric quorums.
+	DefaultConsistency string
+	ReplicaTimeout     time.Duration
 	// CrossDCReplicaTimeout bounds a replica hop that crosses the WAN. A
 	// cross-continent round trip routinely exceeds the same-DC budget, so
 	// reusing ReplicaTimeout for it turns healthy remote replicas into
@@ -111,8 +116,11 @@ type Handler struct {
 	replicationFactor int
 	writeQuorum       int
 	readQuorum        int
-	startTime         time.Time
-	replicaClient     *http.Client
+	// defaultConsistency replaces writeQuorum/readQuorum for requests with no
+	// ?consistency= param; see HandlerConfig.DefaultConsistency.
+	defaultConsistency string
+	startTime          time.Time
+	replicaClient      *http.Client
 	// crossDCClient carries replica hops to another DC, on a longer timeout
 	// than replicaClient. Selected by clientForDC.
 	crossDCClient *http.Client
@@ -161,6 +169,7 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		replicationFactor:    cfg.ReplicationFactor,
 		writeQuorum:          cfg.WriteQuorum,
 		readQuorum:           cfg.ReadQuorum,
+		defaultConsistency:   cfg.DefaultConsistency,
 		startTime:            time.Now(),
 		replicaClient:        &http.Client{Timeout: cfg.ReplicaTimeout, Transport: transport},
 		crossDCClient:        &http.Client{Timeout: crossDCTimeout(cfg), Transport: transport},
