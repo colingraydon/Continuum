@@ -84,7 +84,7 @@ PUT /keys/cart?consistency=local_quorum
 GET /keys/lock-owner?consistency=serial
 ```
 
-An unrecognized level returns 400 without any side effect. `serial` on a write is rejected the same way. Writes that want serial semantics use `?cas=true`. If the parameter is absent, the process default applies. Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set. So `all` means "all current replicas", not a hard durability floor (see [Replication](replication.md)). A `serial` read instead requires a true majority of the key's replica set, and without one it fails with a retryable 503. It observes every decided CAS round through majority intersection, and it finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
+An unrecognized level returns 400 without any side effect. `serial` on a write is rejected the same way. Writes that want serial semantics use `?cas=true`. If the parameter is absent, the process default applies: `DEFAULT_CONSISTENCY` if one is in force, otherwise `WRITE_QUORUM`/`READ_QUORUM`. On a multi-DC node with neither quorum set, that default is `local_quorum` (see [Operations](operations.md)). Like the configured W/R, `one`/`quorum`/`all` are clamped to the currently available replica set. So `all` means "all current replicas", not a hard durability floor (see [Replication](replication.md)). A `serial` read instead requires a true majority of the key's replica set, and without one it fails with a retryable 503. It observes every decided CAS round through majority intersection, and it finishes any in-flight round before answering. See [Client Consistency](client-consistency.md).
 
 **Local consistency levels**
 
@@ -176,9 +176,11 @@ GET /health
   "healthy_nodes": 3,
   "suspect_nodes": 0,
   "dead_nodes": 0,
-  "uptime": "4h32m10s"
+  "uptime": "4h32m10s",
+  "persistent": true
 }
 ```
+`persistent` is `false` on a node started without `DATA_DIR`. That node holds its data in memory only and loses it when the process exits.
 
 **Ring and membership stats**
 ```
@@ -271,8 +273,8 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |
-| `continuum_http_requests_total` | Counter | Request count by method, path, status |
-| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and path |
+| `continuum_http_requests_total` | Counter | Request count by method, route, status. `path` is the matched route (`/keys/`, not `/keys/cart`), or `unmatched` for a 404/405. An unrecognized method is labeled `OTHER` |
+| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and route (same labels) |
 | `continuum_ring_node_count` | Gauge | Current physical node count |
 | `continuum_ring_vnode_count` | Gauge | Current virtual node count |
 | `continuum_ring_key_lookups_total` | Counter | Total key lookups performed |

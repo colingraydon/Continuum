@@ -464,6 +464,10 @@ func TestHealth(t *testing.T) {
 	if _, ok := resp["uptime"]; !ok {
 		t.Error("expected uptime in response")
 	}
+	// The test store has no WAL, so the node reports itself memory-only.
+	if resp["persistent"] != false {
+		t.Errorf("persistent = %v, want false for a memory-only store", resp["persistent"])
+	}
 }
 
 func TestGossip(t *testing.T) {

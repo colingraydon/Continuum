@@ -123,6 +123,10 @@ func (h *Handler) Health(w http.ResponseWriter, req *http.Request) {
 		"suspect_nodes": s.SuspectNodes,
 		"dead_nodes":    s.DeadNodes,
 		"uptime":        time.Since(h.startTime).String(),
+		// persistent is false on a node started without DATA_DIR, whose data
+		// does not survive a restart. Exposed so a memory-only node is visible
+		// to operators and monitoring, not just in its startup log.
+		"persistent": h.store.Persistent(),
 	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {

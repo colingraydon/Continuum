@@ -35,9 +35,25 @@ type node struct {
 	merklePath     string
 }
 
+// memoryOnlyWarning is logged at startup when DATA_DIR is empty. Running
+// without persistence is allowed (tests, demos), but it must never be a
+// silent default: a restart loses this node's data, and the cluster can only
+// rebuild it from other replicas.
+const memoryOnlyWarning = "WARNING: DATA_DIR is not set, so this node is memory-only. " +
+	"Every write it holds is lost when the process exits, and a restart rebuilds its data from peers. " +
+	"Set DATA_DIR for durable storage; GET /health reports persistent=false while this lasts."
+
+// warnIfMemoryOnly logs memoryOnlyWarning when dataDir is empty.
+func warnIfMemoryOnly(dataDir string) {
+	if dataDir == "" {
+		log.Print(memoryOnlyWarning)
+	}
+}
+
 // mustRecoverStore recovers the store from DATA_DIR (or opens a memory-only
 // one) and registers its block-cache metrics. A recovery failure is fatal.
 func mustRecoverStore(cfg config) (*store.Store, *persistence) {
+	warnIfMemoryOnly(cfg.dataDir)
 	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, antientropy.GCTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
 	if err != nil {
 		log.Fatalf("persist: recover failed: %v", err)
@@ -182,6 +198,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		ReplicationFactor:     cfg.replicationFactor,
 		WriteQuorum:           cfg.writeQuorum,
 		ReadQuorum:            cfg.readQuorum,
+		DefaultConsistency:    cfg.defaultConsistency,
 		ReplicaTimeout:        cfg.replicaTimeout,
 		CrossDCReplicaTimeout: cfg.crossDCReplicaTimeout,
 		MaxBodyBytes:          cfg.maxBodyBytes,

@@ -14,8 +14,9 @@
 | `REPLICAS` | `150` | Virtual nodes per physical node |
 | `REPLICATION_FACTOR` | `3` | Number of replicas per key (ignored when `REPLICATION_FACTOR_BY_DC` is set) |
 | `REPLICATION_FACTOR_BY_DC` | (none) | Per-DC replica targets, `dc:count` comma-separated (e.g. `us-east:3,eu-west:3`). Replaces `REPLICATION_FACTOR` with the sum. See [multi-DC](multi-dc.md) |
-| `WRITE_QUORUM` | majority (`RF/2 + 1`) | Replica acks required before returning 204. You can override it per request with `?consistency=` (including `local_quorum`) |
+| `WRITE_QUORUM` | majority (`RF/2 + 1`) | Replica acks required before returning 204. You can override it per request with `?consistency=` (including `local_quorum`). On a multi-DC node, the default for a request with no `?consistency=` is `local_quorum` unless you set this or `READ_QUORUM` |
 | `READ_QUORUM` | majority (`RF/2 + 1`) | Replica responses required for a consistent read. You can override it per request with `?consistency=` (including `local_quorum`) |
+| `DEFAULT_CONSISTENCY` | `local_quorum` when `REPLICATION_FACTOR_BY_DC` is set, otherwise (none) | Consistency level for key requests with no `?consistency=`: `one`, `quorum`, `all`, `local_one` or `local_quorum`. It replaces `WRITE_QUORUM`/`READ_QUORUM` for those requests, so startup fails if you set both. Set `quorum` to restore a cluster-wide default on a multi-DC node. See [multi-DC](multi-dc.md#configuring-it) |
 | `REPLICA_TIMEOUT_MS` | `500` | Timeout in milliseconds for inter-node replication and read calls |
 | `SYNC_INTERVAL_MS` | `30000` | Interval between anti-entropy sync rounds |
 | `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
@@ -30,7 +31,7 @@
 | `TLS_KEY_FILE` | (none) | PEM private key for `TLS_CERT_FILE` |
 | `TLS_CA_FILE` | (none) | PEM CA bundle that peers' certificates are checked against. Empty uses the system roots |
 | `TLS_REQUIRE_PEER_CERT` | `false` | `true` makes node-to-node routes (replica sub-requests, `/nodes` changes, gossip, paxos, sync) require a certificate from `TLS_CA_FILE`. See [Security](security.md#peer-certificates) |
-| `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only) |
+| `DATA_DIR` | (none) | Directory for WAL + SSTable persistence. Empty disables persistence (memory-only): the node logs a warning at startup and `GET /health` reports `"persistent": false`. The bundled `compose.yaml` runs memory-only |
 | `MEMTABLE_MAX_BYTES` | `16777216` (16 MiB) | Memtable size that triggers a flush to an SSTable (requires `DATA_DIR`) |
 | `BLOCK_CACHE_BYTES` | `16777216` (16 MiB) | Shared LRU cache over decompressed SSTable blocks. `0` disables it (requires `DATA_DIR`) |
 | `MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest JSON body a client can send to the key, node, gossip and replicate endpoints. A larger body gets 413, so this also caps a single value's size |
@@ -40,7 +41,7 @@ These notes cover specific variables.
 
 `SELF_ID` defaults to the resolved value of `SELF_ADDRESS`, not the string "SELF_ADDRESS". If `SELF_ADDRESS=node1:8080` and `SELF_ID` is unset, the node identifies itself as `node1:8080`. If you want a stable, human-readable identity that is independent of the address, set `SELF_ID` explicitly.
 
-The node validates `WRITE_QUORUM` and `READ_QUORUM` at startup. If either exceeds `REPLICATION_FACTOR`, the process exits with a fatal error, because a quorum that can never be reached would cause all writes or reads to return 503 immediately.
+The node validates `WRITE_QUORUM` and `READ_QUORUM` at startup. It also validates `DEFAULT_CONSISTENCY`: an unknown level, `serial` (GET-only), a `local_` level without `REPLICATION_FACTOR_BY_DC`, or a value set together with `WRITE_QUORUM`/`READ_QUORUM` stops the process with a fatal error. If either exceeds `REPLICATION_FACTOR`, the process exits with a fatal error, because a quorum that can never be reached would cause all writes or reads to return 503 immediately.
 
 `SEED_NODES` is only used at startup. It does not need to list every node in the cluster, because one live seed is sufficient to join. If it is omitted, the node starts as a standalone single-node cluster.
 
@@ -139,8 +140,8 @@ Each node exposes its metrics at `GET /metrics` on its HTTP port.
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |
-| `continuum_http_requests_total` | Counter | Request count by method, path, status |
-| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and path |
+| `continuum_http_requests_total` | Counter | Request count by method, route, status. `path` is the matched route (`/keys/`, not `/keys/cart`), or `unmatched` for a 404/405. An unrecognized method is labeled `OTHER` |
+| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and route (same labels) |
 | `continuum_ring_node_count` | Gauge | Current physical node count |
 | `continuum_ring_vnode_count` | Gauge | Current virtual node count |
 | `continuum_ring_key_lookups_total` | Counter | Total key lookups performed |

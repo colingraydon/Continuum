@@ -49,6 +49,13 @@ func hostOf(srv *httptest.Server) string {
 // whole data center.
 func newMultiDCHandler(t *testing.T, localUp, remoteUp bool) *Handler {
 	t.Helper()
+	return newMultiDCHandlerWithDefault(t, localUp, remoteUp, "")
+}
+
+// newMultiDCHandlerWithDefault is newMultiDCHandler with a process-wide
+// default consistency level, as main installs one on a multi-DC node.
+func newMultiDCHandlerWithDefault(t *testing.T, localUp, remoteUp bool, dflt string) *Handler {
+	t.Helper()
 	local, remote := deadReplica(t), deadReplica(t)
 	if localUp {
 		local = okReplica(t)
@@ -63,7 +70,8 @@ func newMultiDCHandler(t *testing.T, localUp, remoteUp bool) *Handler {
 	h := NewHandler(r, ml, store.New(), HandlerConfig{
 		SelfID: "self", SelfDC: "us-east",
 		ReplicationFactor: 6, WriteQuorum: 4, ReadQuorum: 4,
-		ReplicaTimeout: time.Second,
+		DefaultConsistency: dflt,
+		ReplicaTimeout:     time.Second,
 	}, nil)
 
 	r.AddZonedNodeDC("self", "localhost:8080", "us-east", "rack1", 1.0)
@@ -309,5 +317,86 @@ func TestCountable_CountsOnlyLocalUnderLocalLevel(t *testing.T) {
 	}
 	if got := h.countable(quorumSpec{localOnly: true}, nodes); got != 2 {
 		t.Errorf("local countable = %d, want 2", got)
+	}
+}
+
+func TestRequestedQuorum_DefaultConsistencyAppliesWhenParamAbsent(t *testing.T) {
+	// Arrange: a multi-DC coordinator whose default is local_quorum.
+	h := newMultiDCHandlerWithDefault(t, true, true, MultiDCDefaultConsistency)
+	cases := []struct {
+		param     string
+		want      int
+		localOnly bool
+	}{
+		{"", 2, true},                 // absent: the default level, us-east 3/2+1
+		{consistencyQuorum, 4, false}, // explicit level wins over the default
+		{consistencyOne, 1, false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/keys/k?consistency="+tc.param, nil)
+
+		// Act: the numeric fallback (4) must be ignored while a level is set.
+		got, err := h.requestedQuorum(req, 4)
+
+		// Assert
+		if err != nil {
+			t.Errorf("consistency=%q: unexpected error: %v", tc.param, err)
+			continue
+		}
+		if got.size != tc.want || got.localOnly != tc.localOnly {
+			t.Errorf("consistency=%q: got %+v, want size %d localOnly %v", tc.param, got, tc.want, tc.localOnly)
+		}
+	}
+}
+
+func TestPutKey_DefaultConsistencySurvivesRemoteDCOutage(t *testing.T) {
+	// The bug this default fixes: with eu-west down, a request that names no
+	// level used the cluster-wide W=4 and failed. Under the multi-DC default
+	// the same request needs only 2 us-east acks.
+	h := newMultiDCHandlerWithDefault(t, true, false, MultiDCDefaultConsistency)
+
+	if code := putWithConsistency(t, h, "k", ""); code != http.StatusNoContent {
+		t.Fatalf("default write got %d, want 204 with the remote DC down", code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/keys/k", nil)
+	w := httptest.NewRecorder()
+	h.GetNode(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("default read got %d, want 200 with the remote DC down", w.Code)
+	}
+}
+
+func TestPutKey_NumericDefaultFailsOnRemoteDCOutage(t *testing.T) {
+	// Without a default level the numeric W=4 applies, as it does when the
+	// operator sets WRITE_QUORUM. This pins the contrast with the test above.
+	h := newMultiDCHandler(t, true, false)
+
+	if code := putWithConsistency(t, h, "k", ""); code != http.StatusServiceUnavailable {
+		t.Errorf("numeric default write got %d, want 503 with the remote DC down", code)
+	}
+}
+
+func TestValidateDefaultConsistency(t *testing.T) {
+	cases := []struct {
+		level   string
+		multiDC bool
+		wantErr bool
+	}{
+		{consistencyOne, false, false},
+		{consistencyQuorum, false, false},
+		{consistencyAll, false, false},
+		{consistencyLocalQuorum, true, false},
+		{consistencyLocalOne, true, false},
+		{consistencyLocalQuorum, false, true}, // no per-DC target to size against
+		{consistencyLocalOne, false, true},
+		{consistencySerial, true, true}, // GET-only, cannot cover writes
+		{"QUORUM", false, true},         // levels are case-sensitive
+		{"bogus", true, true},
+	}
+	for _, tc := range cases {
+		err := ValidateDefaultConsistency(tc.level, tc.multiDC)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ValidateDefaultConsistency(%q, multiDC=%v) = %v, wantErr %v", tc.level, tc.multiDC, err, tc.wantErr)
+		}
 	}
 }

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -233,5 +234,35 @@ func backdate(t *testing.T, dataDir string, fields ...string) {
 	t.Helper()
 	if err := harness.BackdateMeta(dataDir, 25*time.Hour, fields...); err != nil {
 		t.Fatalf("backdate meta: %v", err)
+	}
+}
+
+// TestPersistence_HealthReportsMode checks that /health tells a memory-only
+// node apart from a persistent one, so the mode is visible to monitoring and
+// not only in the startup log.
+func TestPersistence_HealthReportsMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		node *testNode
+		want bool
+	}{
+		{"memory-only", startNode(t), false},
+		{"persistent", startPersistentNode(t, "health-node", t.TempDir()), true},
+	} {
+		resp, err := http.Get(tc.node.baseURL + "/health")
+		if err != nil {
+			t.Fatalf("%s: health: %v", tc.name, err)
+		}
+		var body struct {
+			Persistent *bool `json:"persistent"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if err != nil || body.Persistent == nil {
+			t.Fatalf("%s: decode health (persistent=%v): %v", tc.name, body.Persistent, err)
+		}
+		if *body.Persistent != tc.want {
+			t.Errorf("%s: persistent = %v, want %v", tc.name, *body.Persistent, tc.want)
+		}
 	}
 }
