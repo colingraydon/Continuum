@@ -1,15 +1,17 @@
-site_name: continuum
-site_description: A leaderless distributed key-value store in Go - consistent hashing, SWIM gossip, vector-clock replication, and an LSM engine. Built to be read.
+site_name: Continuum
+site_description: A leaderless key-value store in Go with consistent hashing, gossip membership, vector-clock replication and an LSM storage engine.
 site_url: https://colingraydon.github.io/Continuum/
 repo_url: https://github.com/colingraydon/Continuum
 repo_name: colingraydon/Continuum
 edit_uri: edit/main/docs/
-copyright: continuum - a distributed KV store in Go, for learning. MIT licensed.
+copyright: Continuum, a distributed key-value store in Go. MIT licensed.
 
 theme:
   name: material
   custom_dir: overrides
-  font: false
+  font:
+    text: IBM Plex Sans
+    code: IBM Plex Mono
   features:
     - navigation.sections
     - navigation.top
@@ -25,12 +27,12 @@ theme:
       scheme: default
       toggle:
         icon: material/weather-night
-        name: switch to dark
+        name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       toggle:
         icon: material/weather-sunny
-        name: switch to light
+        name: Switch to light mode
   icon:
     repo: fontawesome/brands/github
 
@@ -63,33 +65,36 @@ markdown_extensions:
           format: !!python/name:pymdownx.superfences.fence_code_format
 
 nav:
-  - home: index.md
-  - routing & membership:
-      - hash ring: ring.md
-      - gossip: gossip.md
-      - data migration: data-migration.md
-  - storage engine:
-      - persistence: persistence.md
-      - sstable: sstable.md
-      - backup & restore: backup-restore.md
-  - replication & repair:
-      - replication: replication.md
-      - read repair: read-repair.md
-      - hinted handoff: hinted-handoff.md
-      - anti-entropy: antientropy.md
-      - multi-DC: multi-dc.md
-  - consistency & queries:
-      - client consistency: client-consistency.md
-      - range scans: range-scans.md
-  - reference & rigor:
-      - architecture: architecture.md
-      - api reference: api.md
-      - operations: operations.md
-      - security posture: security.md
-      - benchmarks: benchmarks.md
-      - fault injection: fault-injection.md
-      - history checking: history-checking.md
-      - simulation testing: simulation.md
+  - Home: index.md
+  - Routing and membership:
+      - Hash ring: ring.md
+      - Gossip: gossip.md
+      - Data migration: data-migration.md
+  - Storage engine:
+      - Persistence: persistence.md
+      - SSTable: sstable.md
+      - Backup and restore: backup-restore.md
+  - Replication and repair:
+      - Replication: replication.md
+      - Read repair: read-repair.md
+      - Hinted handoff: hinted-handoff.md
+      - Anti-entropy: antientropy.md
+      - Multi-DC: multi-dc.md
+  - Consistency and queries:
+      - Client consistency: client-consistency.md
+      - Range scans: range-scans.md
+  - Reference:
+      - Architecture: architecture.md
+      - API reference: api.md
+      - Operations: operations.md
+      - Security: security.md
+      - Benchmarks: benchmarks.md
+  - Testing and verification:
+      - Testing: testing.md
+      - Fault injection: fault-injection.md
+      - History checking: history-checking.md
+      - Simulation testing: simulation.md
       - 'TLA+ specification': tla-spec.md
-      - testing: testing.md
-      - 'design: paxos cas': paxos-cas-design.md
+  - Design notes:
+      - 'Paxos CAS design': paxos-cas-design.md
+  - Roadmap: roadmap.md

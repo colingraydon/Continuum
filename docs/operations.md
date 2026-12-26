@@ -136,7 +136,7 @@ This sends 1,000 random PUT requests to the specified node.
 
 ## Prometheus Metrics
 
-Each node exposes its metrics at `GET /metrics` on its HTTP port.
+Each node exposes its metrics at `GET /metrics` on its HTTP port. They live on a registry the node owns (`internal/metrics`), which also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors. The ring, membership and block cache gauges are read when Prometheus scrapes, so they are current whether or not anyone calls `GET /stats`.
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |
@@ -149,6 +149,11 @@ Each node exposes its metrics at `GET /metrics` on its HTTP port.
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip |
+| `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
+| `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
+| `continuum_antientropy_vnode_syncs_total` | Counter | Anti-entropy vnode comparisons with a replica, by `result`: `in_sync` (Merkle roots matched), `repaired` (divergent buckets reconciled), `failed` (retried on a later round) |
+| `continuum_antientropy_keys_pushed_total` | Counter | Entries anti-entropy sent to replicas while repairing |
+| `continuum_antientropy_tombstones_purged_total` | Counter | Tombstones removed by GC after the tombstone GC window |
 | `continuum_block_cache_hits_total` | Counter | SSTable block cache hits |
 | `continuum_block_cache_misses_total` | Counter | SSTable block cache misses |
 | `continuum_block_cache_bytes` | Gauge | Decompressed block bytes held by the block cache, including per-entry overhead |

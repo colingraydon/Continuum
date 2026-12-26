@@ -62,6 +62,8 @@ type Manager struct {
 	// every Nth round. 1 (or an unlabeled node) means every round, which is the
 	// pre-multi-DC behavior.
 	crossDCEvery int
+	// observer receives sync and GC events; see SetObserver.
+	observer Observer
 	// rounds counts sync rounds, independent of the vnode cursor, so the
 	// cross-DC cadence is a property of elapsed time rather than of which vnode
 	// happens to come up next.
@@ -86,6 +88,7 @@ func newBare(r *ring.Ring, s *store.Store, selfID string, replicationFactor int,
 		scheme:            "http",
 		syncEvery:         syncInterval,
 		crossDCEvery:      defaultCrossDCEvery,
+		observer:          nopObserver{},
 	}
 }
 
@@ -290,6 +293,7 @@ func (m *Manager) runGC() {
 	for _, key := range purged {
 		m.RemoveFromTrees(key)
 	}
+	m.obs().TombstonesPurged(len(purged))
 	if len(purged) > 0 {
 		log.Printf("antientropy: GC purged %d tombstones", len(purged))
 	}
@@ -495,7 +499,15 @@ func (m *Manager) syncBucket(addr string, vnodeHash uint32, local *merkle.Tree, 
 // at addr. For each divergent bucket it:
 //   - pulls entries the replica has that are newer than or absent from the primary
 //   - pushes entries the primary has that are newer than or absent from the replica
-func (m *Manager) syncWithReplica(addr string, vnodeHash uint32, local *merkle.Tree) error {
+func (m *Manager) syncWithReplica(addr string, vnodeHash uint32, local *merkle.Tree) (err error) {
+	result, pushed := SyncInSync, 0
+	defer func() {
+		if err != nil {
+			result = SyncFailed
+		}
+		m.obs().VnodeSynced(result, pushed)
+	}()
+
 	state, err := m.fetchSyncState(addr, vnodeHash)
 	if err != nil {
 		return err
@@ -503,6 +515,7 @@ func (m *Manager) syncWithReplica(addr string, vnodeHash uint32, local *merkle.T
 	if state.Root == local.RootHash() {
 		return nil
 	}
+	result = SyncRepaired
 
 	// Collect all entries to push at the end so a single HTTP call carries the
 	// full batch rather than one call per key.
@@ -522,6 +535,7 @@ func (m *Manager) syncWithReplica(addr string, vnodeHash uint32, local *merkle.T
 		if err := m.pushSyncEntries(addr, toPush); err != nil {
 			return fmt.Errorf("push: %w", err)
 		}
+		pushed = len(toPush)
 	}
 	return nil
 }
