@@ -151,7 +151,9 @@ Registers the node in the gossip member list and the ring. Triggers a gossip exc
 ```
 DELETE /nodes/:id
 ```
-Marks the node as dead in the member list and removes it from the ring. Returns 400 if `:id` is the ID of the node serving the request. To take a node out of the cluster, shut it down instead.
+Marks the node as dead in this node's member list and removes it from this node's ring. Returns 400 if `:id` is the ID of the node serving the request.
+
+The removal is local and lasts only until newer gossip about the node arrives. Use it to clear a node that is already down. A node that is still running sends a newer heartbeat within a gossip round, and that heartbeat brings it back to `alive` and onto the ring. To take a running node out of the cluster, shut it down. A graceful shutdown tells every peer that the node is dead.
 
 **List all nodes**
 ```
