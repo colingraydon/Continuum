@@ -30,8 +30,22 @@ func NewTree() *Tree {
 }
 
 func (t *Tree) Insert(node *Node, replicas int) {
-	for i := 0; i < replicas; i++ {
-		hash := computeHash(generateHashInput(node.ID, i))
+	t.insertHashes(node, vnodeHashes(node.ID, replicas))
+}
+
+// vnodeHashes returns the ring positions of nodeID's first n vnodes. The
+// ring computes them before taking its write lock, so hashing never extends
+// the time readers wait on a membership change.
+func vnodeHashes(nodeID string, n int) []uint32 {
+	hashes := make([]uint32, n)
+	for i := range hashes {
+		hashes[i] = computeHash(generateHashInput(nodeID, i))
+	}
+	return hashes
+}
+
+func (t *Tree) insertHashes(node *Node, hashes []uint32) {
+	for _, hash := range hashes {
 		t.insertVNode(&VNode{Hash: hash, Node: node})
 	}
 }
@@ -59,9 +73,12 @@ func (t *Tree) insertVNode(vn *VNode) {
 }
 
 func (t *Tree) Remove(node *Node, replicas int) {
-	for i := 0; i < replicas; i++ {
-		hash := computeHash(generateHashInput(node.ID, i))
-		t.removeVNode(hash, node.ID)
+	t.removeHashes(node.ID, vnodeHashes(node.ID, replicas))
+}
+
+func (t *Tree) removeHashes(nodeID string, hashes []uint32) {
+	for _, hash := range hashes {
+		t.removeVNode(hash, nodeID)
 	}
 }
 
@@ -69,6 +86,11 @@ func (t *Tree) Remove(node *Node, replicas int) {
 // node's vnode at the same point stays, and if nodeID owned the point the
 // lowest shadowed claimant takes it over.
 func (t *Tree) removeVNode(hash uint32, nodeID string) {
+	if len(t.shadowed) == 0 {
+		// No collision anywhere: a member's vnode is always its own point.
+		t.Tree.Remove(int(hash))
+		return
+	}
 	waiting := t.shadowed[hash]
 	existing, found := t.Tree.Get(int(hash))
 	if !found || existing.(*VNode).Node.ID != nodeID {
