@@ -60,6 +60,13 @@ type config struct {
 	blockCacheBytes      int64
 	maxBodyBytes         int64
 	maxInternalBodyBytes int64
+	// gcTTL is the tombstone GC window, also used by compaction and the
+	// downtime gate. It must match on every node.
+	gcTTL time.Duration
+	// hintTTL and hintCapPerNode bound the hint store; see
+	// validateSafetyWindows for why hintTTL < gcTTL.
+	hintTTL        time.Duration
+	hintCapPerNode int
 	// tls names the node's certificate files; all empty keeps plaintext.
 	tls tlsconf.Files
 	// gossipKeys authenticate gossip datagrams; nil leaves them unsigned.
@@ -241,6 +248,12 @@ func loadConfig() config {
 		log.Printf("key requests without ?consistency= use %s", defaultConsistency)
 	}
 
+	gcTTL := getEnvDurationMs("TOMBSTONE_GC_TTL_MS", antientropy.GCTTL)
+	hintTTL := getEnvDurationMs("HINT_TTL_MS", defaultHintTTL)
+	if err := validateSafetyWindows(gcTTL, hintTTL); err != nil {
+		log.Fatal(err)
+	}
+
 	selfAddress := getEnvString("SELF_ADDRESS", "localhost:8080")
 	var seedNodes []string
 	if val := os.Getenv("SEED_NODES"); val != "" {
@@ -280,6 +293,9 @@ func loadConfig() config {
 		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
 		tls:                   tlsFiles,
 		gossipKeys:            gossipKeys,
+		gcTTL:                 gcTTL,
+		hintTTL:               hintTTL,
+		hintCapPerNode:        getEnvPositiveInt("HINT_CAP_PER_NODE", defaultHintCapPerNode),
 	}
 }
 
@@ -417,22 +433,48 @@ func restorePersistedIncarnation(dataDir string, ml *gossip.MemberList) {
 	log.Printf("gossip: restored incarnation %d", next)
 }
 
-// hintCapPerNode bounds buffered hints per target node; hintTTL bounds how
-// long an undelivered hint is retained before anti-entropy takes over.
+// Defaults for the safety windows. defaultHintCapPerNode bounds buffered
+// hints per target node; defaultHintTTL bounds how long an undelivered hint is
+// retained before anti-entropy takes over. The tombstone GC window defaults
+// to antientropy.GCTTL. HINT_CAP_PER_NODE, HINT_TTL_MS and
+// TOMBSTONE_GC_TTL_MS override them; see validateSafetyWindows.
 const (
-	hintCapPerNode = 10_000
-	hintTTL        = time.Hour
+	defaultHintCapPerNode = 10_000
+	defaultHintTTL        = time.Hour
 )
+
+// minGCTTL is the smallest tombstone GC window accepted. The downtime gate
+// fires gateMargin (GC window / 24) early, and that margin must stay well
+// above the 1-minute alive heartbeat, or a node that crashed between two
+// heartbeats could come back inside the window while peers have already
+// purged its tombstones. One hour gives a 2.5-minute margin.
+const minGCTTL = time.Hour
+
+// validateSafetyWindows rejects window settings that could resurrect deleted
+// data. A hint holds a write made before it was buffered. If it can outlive
+// the GC window, it can reach a replica after that replica purged a newer
+// tombstone for the same key, and the old value comes back. So the hint TTL
+// must be shorter than the GC window.
+func validateSafetyWindows(gcTTL, hintTTL time.Duration) error {
+	if gcTTL < minGCTTL {
+		return fmt.Errorf("TOMBSTONE_GC_TTL_MS (%v) is below the %v minimum", gcTTL, minGCTTL)
+	}
+	if hintTTL >= gcTTL {
+		return fmt.Errorf("HINT_TTL_MS (%v) must be shorter than TOMBSTONE_GC_TTL_MS (%v): "+
+			"a hint delivered after its key's tombstone was purged would bring the deleted value back", hintTTL, gcTTL)
+	}
+	return nil
+}
 
 // openHintStore returns a crash-durable hint store backed by DATA_DIR/hints
 // when persistence is enabled, or a memory-only store otherwise. A failure to
 // open the persistent log is fatal: silently falling back to memory would
 // reintroduce the durability gap persistence is meant to close.
-func openHintStore(dataDir string) *hintstore.HintStore {
+func openHintStore(dataDir string, capPerNode int, ttl time.Duration) *hintstore.HintStore {
 	if dataDir == "" {
-		return hintstore.New(hintCapPerNode, hintTTL)
+		return hintstore.New(capPerNode, ttl)
 	}
-	hs, err := hintstore.NewPersistent(filepath.Join(dataDir, "hints"), hintCapPerNode, hintTTL)
+	hs, err := hintstore.NewPersistent(filepath.Join(dataDir, "hints"), capPerNode, ttl)
 	if err != nil {
 		log.Fatalf("hintstore: open failed: %v", err)
 	}
@@ -504,11 +546,11 @@ func waitForPeers(ctx context.Context, ml *gossip.MemberList, grace time.Duratio
 }
 
 // runCompaction periodically compacts the store's SSTables, cascading within a
-// tick until no run qualifies. It uses the anti-entropy GC window so the
-// bottom-level drop of aged tombstones matches GCTombstones. Returns on ctx
+// tick until no run qualifies. It uses the anti-entropy GC window (gcTTL) so
+// the bottom-level drop of aged tombstones matches GCTombstones. Returns on ctx
 // cancellation; main waits for it before finalizing so no merge is in flight
 // when the tables are closed.
-func runCompaction(ctx context.Context, s *store.Store) {
+func runCompaction(ctx context.Context, s *store.Store, gcTTL time.Duration) {
 	ticker := time.NewTicker(compactionInterval)
 	defer ticker.Stop()
 	for {
@@ -516,7 +558,7 @@ func runCompaction(ctx context.Context, s *store.Store) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			compactFully(ctx, s)
+			compactFully(ctx, s, gcTTL)
 		}
 	}
 }
@@ -524,14 +566,14 @@ func runCompaction(ctx context.Context, s *store.Store) {
 // compactFully cascades compaction within one tick until no run qualifies,
 // bailing out promptly on ctx cancellation so a backlog of merges cannot
 // stall shutdown past the drain window.
-func compactFully(ctx context.Context, s *store.Store) {
+func compactFully(ctx context.Context, s *store.Store, gcTTL time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		merged, err := s.Compact(antientropy.GCTTL)
+		merged, err := s.Compact(gcTTL)
 		if err != nil {
 			log.Printf("store: compaction failed: %v", err)
 			return
@@ -551,7 +593,7 @@ func main() {
 	// seed-node bootstrap path below handles that case naturally.
 	n.store, n.persist = mustRecoverStore(cfg)
 	r := newRing(cfg)
-	n.hints = openHintStore(cfg.dataDir)
+	n.hints = openHintStore(cfg.dataDir, cfg.hintCapPerNode, cfg.hintTTL)
 
 	var hptr atomic.Pointer[api.Handler]
 	n.members = newMemberList(cfg, r, &hptr)
@@ -578,7 +620,7 @@ func main() {
 
 	go runHintExpiry(ctx, n.hints)
 	go runHintDelivery(ctx, n.handler, cfg.hintDeliveryInterval)
-	n.compactionDone = startCompaction(ctx, n.persist, n.store)
+	n.compactionDone = startCompaction(ctx, n.persist, n.store, n.cfg.gcTTL)
 	if !bootstrapping {
 		// Recovered data is valid now. A bootstrapping node starts the
 		// heartbeat from startRepair once it has pulled its ranges back.
