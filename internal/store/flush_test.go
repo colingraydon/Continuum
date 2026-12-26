@@ -1,6 +1,9 @@
 package store
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,4 +364,116 @@ func TestFlushTruncatesCoveredWAL(t *testing.T) {
 
 func vclock(id string, c uint64) VectorClockVersion {
 	return VectorClockVersion{Clocks: map[string]uint64{id: c}}
+}
+
+// The SSTable writer rejects the empty key, so one in a memtable made every
+// flush of it fail forever. The store must refuse it on every write path.
+func TestEmptyKeyRejected(t *testing.T) {
+	ops := map[string]func(s *Store) error{
+		"Put":    func(s *Store) error { return s.Put("", "x", vclock("n", 1)) },
+		"Delete": func(s *Store) error { return s.Delete("", vclock("n", 1)) },
+		"Evict":  func(s *Store) error { return s.Evict("") },
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			s, walDir, _ := newFlushStore(t, 0)
+			if err := op(s); !errors.Is(err, ErrEmptyKey) {
+				t.Fatalf("%s(\"\") = %v, want ErrEmptyKey", name, err)
+			}
+			r, err := wal.NewReader(walDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if rec, err := r.Next(); !errors.Is(err, io.EOF) {
+				t.Fatalf("rejected %s reached the WAL: %+v, %v", name, rec, err)
+			}
+			assertFlushes(t, s)
+		})
+	}
+}
+
+// A WAL written before the store rejected empty keys can still hold one.
+// Replay must skip it, or the flush after recovery is wedged.
+func TestReplaySkipsEmptyKeyRecords(t *testing.T) {
+	dir := t.TempDir()
+	w := openTestWAL(t, dir)
+	put, err := encodePut("", "x", vclock("n", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	del, err := encodeDelete("", time.Now(), vclock("n", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evict, err := encodeEvict("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range [][]byte{evict, put, del} {
+		if _, err := w.Append(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New()
+	tablesDir := t.TempDir()
+	if _, err := s.OpenTables(tablesDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.CloseTables() })
+	r, err := wal.NewReader(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := s.Replay(r, 0); err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if _, ok := mustGet(t, s, ""); ok {
+		t.Fatal("replay applied an empty-key record")
+	}
+	s.SetFlushPolicy(tablesDir, 0)
+	assertFlushes(t, s)
+}
+
+// A legacy snapshot can hold an empty key too; loading it must drop the key.
+func TestLoadSnapshotSkipsEmptyKey(t *testing.T) {
+	src := New()
+	src.mem.putEntry("", Entry{Siblings: []Sibling{{Value: "x", Version: vclock("n", 1)}}}, time.Time{}, 1)
+	var buf bytes.Buffer
+	if err := src.Snapshot(&buf, SnapHeader{NodeID: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	tablesDir := t.TempDir()
+	if _, err := s.OpenTables(tablesDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.CloseTables() })
+	if _, err := s.LoadSnapshot(&buf, "n"); err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	if _, ok := mustGet(t, s, ""); ok {
+		t.Fatal("snapshot load kept an empty key")
+	}
+	s.SetFlushPolicy(tablesDir, 0)
+	assertFlushes(t, s)
+}
+
+// assertFlushes writes a normal key and checks that a flush produces a table.
+func assertFlushes(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Put("ok", "x", vclock("n", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if s.TableCount() == 0 {
+		t.Fatal("flush wrote no table")
+	}
 }
