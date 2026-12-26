@@ -111,6 +111,7 @@ Key invariants:
    - CRC mismatch or short read in the newest segment's tail → truncate to last good offset.
    - CRC mismatch mid-stream (older segment) → corruption, bail.
    - `seq ≤ applied_seq` → already covered by a table, skip.
+   - `PUT`/`DELETE`/`EVICT` with an empty key → skip. The store now rejects the empty key (`store.ErrEmptyKey`) because an SSTable cannot hold it, but an older WAL can still contain one. Applying it would make every later flush fail.
    - `PUT`/`DELETE` → store apply path with `onUpdate` suppressed. It merges against table-resident state. Tables are attached first, so the read-merge-write invariant holds after replay.
    - `EVICT` → eviction path. It leaves an evict marker if the key is still visible in a table.
    - `GC` → remove keys + `tombstoneAges` directly.

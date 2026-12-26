@@ -15,6 +15,11 @@ import (
 	"github.com/twmb/murmur3"
 )
 
+// ErrEmptyKey is returned by Put, Delete and Evict for the empty key. The
+// SSTable format cannot hold it, so accepting one would make every later
+// flush of its memtable fail.
+var ErrEmptyKey = errors.New("store: empty key")
+
 // VectorClockVersion tracks per-node logical counters. A clock A happens-before
 // B iff every counter in A is ≤ the corresponding counter in B and at least one
 // is strictly less (standard Lamport partial order).
@@ -346,10 +351,14 @@ func (s *Store) commitEntry(key string, e Entry, incoming Sibling, age time.Time
 // the write is dropped (and not logged to the WAL). If v dominates existing
 // siblings they are replaced. If v is concurrent with existing siblings it is
 // appended, producing a conflict. Equal clocks are treated as an idempotent
-// write and ignored. When a WAL is installed, the write is logged and fsynced
-// before being applied to memory; any WAL error returns without modifying
-// state. May trigger a memtable flush after the write is applied.
+// write and ignored. The empty key is rejected with ErrEmptyKey. When a WAL
+// is installed, the write is logged and fsynced before being applied to
+// memory; any WAL error returns without modifying state. May trigger a
+// memtable flush after the write is applied.
 func (s *Store) Put(key, value string, v VectorClockVersion) error {
+	if key == "" {
+		return ErrEmptyKey
+	}
 	s.mu.Lock()
 	incoming := Sibling{Value: value, Version: v, Hash: murmur3.Sum32([]byte(value))}
 	merged, applied, err := s.mergeSibling(key, incoming)
@@ -403,6 +412,9 @@ func (s *Store) Put(key, value string, v VectorClockVersion) error {
 // writes. When a WAL is installed, the tombstone (with its original wall time)
 // is logged and fsynced before being applied to memory.
 func (s *Store) Delete(key string, v VectorClockVersion) error {
+	if key == "" {
+		return ErrEmptyKey
+	}
 	s.mu.Lock()
 	incoming := Sibling{Deleted: true, Version: v}
 	merged, applied, err := s.mergeSibling(key, incoming)
@@ -459,6 +471,9 @@ func (s *Store) Delete(key string, v VectorClockVersion) error {
 // from its trees. When a WAL is installed, the eviction is logged and fsynced
 // before applying.
 func (s *Store) Evict(key string) error {
+	if key == "" {
+		return ErrEmptyKey
+	}
 	s.mu.Lock()
 	if s.wal != nil {
 		payload, err := encodeEvict(key)
@@ -689,8 +704,8 @@ func (s *Store) applyWALRecord(payload []byte) error {
 
 func (s *Store) applyPutRecord(body []byte) error {
 	key, value, v, err := decodePut(body)
-	if err != nil {
-		return err
+	if err != nil || key == "" {
+		return err // an empty key predates ErrEmptyKey: skip it
 	}
 	incoming := Sibling{Value: value, Version: v, Hash: murmur3.Sum32([]byte(value))}
 	merged, applied, err := s.mergeSibling(key, incoming)
@@ -705,8 +720,8 @@ func (s *Store) applyPutRecord(body []byte) error {
 
 func (s *Store) applyDeleteRecord(body []byte) error {
 	key, tombAt, v, err := decodeDelete(body)
-	if err != nil {
-		return err
+	if err != nil || key == "" {
+		return err // an empty key predates ErrEmptyKey: skip it
 	}
 	incoming := Sibling{Deleted: true, Version: v}
 	merged, applied, err := s.mergeSibling(key, incoming)
@@ -721,8 +736,8 @@ func (s *Store) applyDeleteRecord(body []byte) error {
 
 func (s *Store) applyEvictRecord(body []byte) error {
 	key, err := decodeEvict(body)
-	if err != nil {
-		return err
+	if err != nil || key == "" {
+		return err // an empty key predates ErrEmptyKey: skip it
 	}
 	return s.evictLocked(key)
 }

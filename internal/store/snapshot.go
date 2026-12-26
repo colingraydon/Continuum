@@ -100,6 +100,9 @@ func (s *Store) LoadSnapshot(r io.Reader, expectedNodeID string) (SnapHeader, er
 	}
 	m := newMemtable()
 	for key, e := range data {
+		if key == "" {
+			continue // an SSTable cannot hold it; see ErrEmptyKey
+		}
 		m.putEntry(key, e, ages[key], entryValueBytes(e))
 	}
 	s.mu.Lock()
