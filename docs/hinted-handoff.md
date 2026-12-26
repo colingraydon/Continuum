@@ -38,7 +38,7 @@ A hint that fails to deliver is re-buffered rather than dropped. Its original ti
 
 ### Graceful Shutdown Flush
 
-On `SIGINT` or `SIGTERM`, the coordinator calls `DeliverPendingHints` (the same sweep the periodic timer drives) before it drains in-flight HTTP requests. This iterates all pending hints and delivers any that target currently-alive nodes. This prevents hint loss on planned restarts. If the coordinator is restarting intentionally, it gets one chance to flush what it holds.
+On `SIGINT` or `SIGTERM`, the coordinator first drains in-flight HTTP requests, then calls `DeliverPendingHints` (the same sweep the periodic timer drives). It closes the hint log only after that, so a hint that an in-flight request stores during the drain is still written to disk. This iterates all pending hints and delivers any that target currently-alive nodes. This prevents hint loss on planned restarts. If the coordinator is restarting intentionally, it gets one chance to flush what it holds.
 
 ### Bounds and Limits
 

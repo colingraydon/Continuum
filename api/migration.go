@@ -113,7 +113,7 @@ func (h *Handler) collectKeyForPush(key string, toPush map[string]map[string][]S
 }
 
 // PushKeysToSuccessors sends all locally-held keys to the alive replica nodes
-// in a single batched push per target. Called during graceful shutdown before
+// in a single batched push per target. Called during graceful shutdown after the
 // HTTP drain so data survives a planned node departure.
 func (h *Handler) PushKeysToSuccessors() {
 	toPush := make(map[string]map[string][]SyncSibling) // addr → key → siblings
