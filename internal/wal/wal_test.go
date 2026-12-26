@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"math"
@@ -1064,6 +1065,86 @@ func TestRotate_LetsTruncateDropASingleSegment(t *testing.T) {
 	defer r.Close()
 	if got := readPayloads(t, r); len(got) != 1 || got[0] != "new" {
 		t.Fatalf("after rotate and truncate, log holds %v, want [new]", got)
+	}
+}
+
+// AdvanceTo moves the next sequence forward (never back), and the gap it
+// leaves survives a reopen, replay and truncation.
+func TestAdvanceTo(t *testing.T) {
+	cases := []struct {
+		name    string
+		target  uint64
+		wantSeq uint64
+		wantLog string // after TruncateThrough(wantSeq-1)
+	}{
+		{"behind is no-op", 1, 3, "[a b c]"},
+		{"equal is no-op", 3, 3, "[a b c]"},
+		// The pre-advance segment spans the gap, so it is dropped.
+		{"ahead skips forward", 10, 10, "[c]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if seq := appendAdvanceAppend(t, dir, tc.target); seq != tc.wantSeq {
+				t.Fatalf("Append after AdvanceTo(%d) = %d, want %d", tc.target, seq, tc.wantSeq)
+			}
+			next, log := reopenAndTruncate(t, dir, tc.wantSeq-1)
+			if next != tc.wantSeq+1 {
+				t.Fatalf("NextSeq after reopen = %d, want %d", next, tc.wantSeq+1)
+			}
+			if log != tc.wantLog {
+				t.Fatalf("log after truncate = %s, want %s", log, tc.wantLog)
+			}
+		})
+	}
+}
+
+// appendAdvanceAppend writes a and b, advances to target, writes c and
+// closes the log. It returns c's sequence.
+func appendAdvanceAppend(t *testing.T, dir string, target uint64) uint64 {
+	t.Helper()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	w.Append([]byte("a"))
+	w.Append([]byte("b"))
+	if err := w.AdvanceTo(target); err != nil {
+		t.Fatalf("AdvanceTo: %v", err)
+	}
+	seq, err := w.Append([]byte("c"))
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	return seq
+}
+
+// reopenAndTruncate reopens the log, truncates it through seq, and returns
+// the reopened writer's NextSeq and the remaining payloads.
+func reopenAndTruncate(t *testing.T, dir string, seq uint64) (uint64, string) {
+	t.Helper()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.TruncateThrough(seq); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := NewReader(dir)
+	defer r.Close()
+	return w.NextSeq(), fmt.Sprint(readPayloads(t, r))
+}
+
+func TestAdvanceTo_AfterClose(t *testing.T) {
+	w, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := w.AdvanceTo(5); err == nil {
+		t.Fatal("AdvanceTo on a closed writer succeeded")
 	}
 }
 

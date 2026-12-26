@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"log"
 	"os"
@@ -560,4 +561,54 @@ func TestWarnIfMemoryOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+// dropLastWALRecord simulates a power cut that loses the newest segment's
+// last record before its fsync.
+func dropLastWALRecord(t *testing.T, dir string) {
+	t.Helper()
+	segs, err := filepath.Glob(filepath.Join(dir, walDirName, "*.wal"))
+	if err != nil || len(segs) == 0 {
+		t.Fatalf("no wal segments: %v", err)
+	}
+	seg := segs[len(segs)-1]
+	data, err := os.ReadFile(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Frame: crc:4 | len:4 | seq+payload:len.
+	var off, last int
+	for off+8 <= len(data) {
+		last = off
+		off += 8 + int(binary.BigEndian.Uint32(data[off+4:off+8]))
+	}
+	if err := os.Truncate(seg, int64(last)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A flush can record a seq as the manifest's MaxSeq before the WAL fsync that
+// covers it. If power is lost first, the WAL restarts below MaxSeq. New
+// writes must still get sequences above it, or the next replay skips them.
+func TestRecoverStore_WALStartsPastTableMaxSeq(t *testing.T) {
+	dir := t.TempDir()
+	s, p := mustRecover(t, dir)
+	if err := p.markAlive(); err != nil {
+		t.Fatalf("markAlive: %v", err)
+	}
+	mustPut(t, s, "a")
+	mustPut(t, s, "b")
+	if err := s.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	crashWAL(t, p)
+	dropLastWALRecord(t, dir)
+
+	s, p = mustRecover(t, dir)
+	mustPut(t, s, "c")
+	if got := p.w.NextSeq() - 1; got <= 2 {
+		t.Errorf("new write got seq %d, want one past table MaxSeq 2", got)
+	}
+	crashWAL(t, p)
+	assertKept(t, dir, "c")
 }
