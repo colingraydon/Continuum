@@ -170,3 +170,29 @@ func TestHandler_ServesTextExposition(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterHints_ReadsAtScrape(t *testing.T) {
+	m := mustNew(t)
+	pending := map[string]int{"n2": 3}
+	lost := map[string]int{"n3": 7}
+	if err := m.RegisterHints(func() map[string]int { return pending }, func() map[string]int { return lost }); err != nil {
+		t.Fatal(err)
+	}
+	want := `
+		# HELP continuum_hints_lost_total Hints for a target node dropped undelivered (cap eviction or TTL expiry)
+		# TYPE continuum_hints_lost_total counter
+		continuum_hints_lost_total{node="n3"} 7
+		# HELP continuum_hints_pending Hints buffered for a target node, awaiting delivery
+		# TYPE continuum_hints_pending gauge
+		continuum_hints_pending{node="n2"} 3
+	`
+	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(want), "continuum_hints_pending", "continuum_hints_lost_total"); err != nil {
+		t.Errorf("first scrape: %v", err)
+	}
+
+	// Delivered hints disappear from pending on the next scrape.
+	pending = map[string]int{}
+	if n, err := testutil.GatherAndCount(m.reg, "continuum_hints_pending"); err != nil || n != 0 {
+		t.Errorf("pending series after delivery = %d (%v), want 0", n, err)
+	}
+}

@@ -123,3 +123,21 @@ func TestStore_ConcurrentAccess(t *testing.T) {
 		t.Fatalf("want 50 hints, got %d", len(hints))
 	}
 }
+
+func TestPending(t *testing.T) {
+	hs := New(10, time.Hour)
+	if got := hs.Pending(); len(got) != 0 {
+		t.Fatalf("empty store Pending() = %v, want empty", got)
+	}
+	hs.Store("a", Hint{Key: "k1", At: time.Now()})
+	hs.Store("a", Hint{Key: "k2", At: time.Now()})
+	hs.Store("b", Hint{Key: "k3", At: time.Now()})
+
+	if got := hs.Pending(); got["a"] != 2 || got["b"] != 1 || len(got) != 2 {
+		t.Errorf("Pending() = %v, want a:2 b:1", got)
+	}
+	hs.Drain("a")
+	if got := hs.Pending(); len(got) != 1 || got["b"] != 1 {
+		t.Errorf("after draining a, Pending() = %v, want b:1 only", got)
+	}
+}

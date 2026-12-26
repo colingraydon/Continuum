@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestProcessMetricsReflectMembershipWithoutStats scrapes a real node's
@@ -20,6 +21,50 @@ func TestProcessMetricsReflectMembershipWithoutStats(t *testing.T) {
 		t.Fatalf("PUT: %d", code)
 	}
 
+	body := scrape(t, n)
+
+	for _, want := range []string{
+		"continuum_ring_healthy_nodes 1",
+		"continuum_ring_node_count 1",
+		`continuum_http_requests_total{method="PUT",path="/keys/",status="204"} 1`,
+		"go_goroutines",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics is missing %q", want)
+		}
+	}
+}
+
+// TestProcessMetricsReportPendingHints kills one replica of a two-node RF=2
+// cluster and writes at W=1. The coordinator buffers a hint for the dead
+// replica, and its /metrics must show it under that node's label.
+func TestProcessMetricsReportPendingHints(t *testing.T) {
+	env := []string{"REPLICATION_FACTOR=2", "WRITE_QUORUM=1", "READ_QUORUM=1", "REPLICA_TIMEOUT_MS=300"}
+	n1, n2 := startNode(t, env...), startNode(t, env...)
+	mesh(t, n1, n2)
+	n2.kill(t)
+
+	if code := n1.put(t, "hinted", "v"); code != http.StatusNoContent {
+		t.Fatalf("W=1 PUT with the peer down: %d, want 204", code)
+	}
+
+	want := `continuum_hints_pending{node="` + n2.id + `"} 1`
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		body := scrape(t, n1)
+		if strings.Contains(body, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics never showed %q", want)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// scrape returns n's /metrics body.
+func scrape(t *testing.T, n *testNode) string {
+	t.Helper()
 	resp, err := http.Get(n.baseURL + "/metrics")
 	if err != nil {
 		t.Fatal(err)
@@ -29,15 +74,5 @@ func TestProcessMetricsReflectMembershipWithoutStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	for _, want := range []string{
-		"continuum_ring_healthy_nodes 1",
-		"continuum_ring_node_count 1",
-		`continuum_http_requests_total{method="PUT",path="/keys/",status="204"} 1`,
-		"go_goroutines",
-	} {
-		if !strings.Contains(string(body), want) {
-			t.Errorf("/metrics is missing %q", want)
-		}
-	}
+	return string(body)
 }
