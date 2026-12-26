@@ -545,3 +545,35 @@ func TestHandleMessageDropsInvalidMembers(t *testing.T) {
 		t.Fatal("member with an empty ID was merged")
 	}
 }
+
+// TestNotifyDeadSupersedesPeerView is the graceful-shutdown case: every gossip
+// round bumps the heartbeat before sending, so peers already hold the node's
+// current (incarnation, heartbeat). The dead notice must outrank that entry or
+// peers drop it and keep routing to the departed node until the stale ladder
+// buries it. Once departed, the node must not refute its own dead entry when
+// a peer echoes it back.
+func TestNotifyDeadSupersedesPeerView(t *testing.T) {
+	a := NewMemberList("a", "10.0.0.1", nil)
+	b := NewMemberList("b", "10.0.0.2", nil)
+	g, transport, err := newTestGossiper("a", a)
+	if err != nil {
+		t.Fatalf("failed to create gossiper: %v", err)
+	}
+	defer transport.Stop()
+	a.IncrementHeartbeat()
+	b.Merge(a.GetAll())
+
+	g.NotifyDead()
+	b.Merge(a.GetAll())
+
+	if m := getMember(t, b, "a"); m.Status != MemberDead {
+		t.Fatalf("peer view of departed node: got %s, want dead", m.Status)
+	}
+	before := getMember(t, a, "a")
+	a.Merge(b.GetAll())
+	self := getMember(t, a, "a")
+	if self.Status != MemberDead || self.Incarnation != before.Incarnation {
+		t.Errorf("departed node refuted its own dead entry: status=%s inc=%d, want dead inc=%d",
+			self.Status, self.Incarnation, before.Incarnation)
+	}
+}

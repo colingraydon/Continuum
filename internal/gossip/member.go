@@ -75,6 +75,10 @@ type MemberList struct {
 	// advances its own incarnation, so the new epoch can be durably recorded
 	// before it is gossiped onward. See SetIncarnationSink.
 	persistIncarnation func(uint64)
+	// leaving is set by Leave once this node has announced its own departure.
+	// From then on refuteSelf stays quiet, so a peer echoing the dead entry
+	// back does not make the departing node reassert itself.
+	leaving bool
 }
 
 func NewMemberList(selfID, selfAddress string, onChange func(member *Member, status MemberStatus)) *MemberList {
@@ -239,8 +243,12 @@ func supersedes(incoming, existing *Member) bool {
 // dead claim about it. In either case the node advances its incarnation just
 // past the stale value and keeps asserting Alive, so its next gossip round
 // supersedes the stale entry within a round or two instead of waiting to
-// out-count a pre-crash heartbeat. Must be called with ml.mu held.
+// out-count a pre-crash heartbeat. A node that has called Leave does not
+// refute. Must be called with ml.mu held.
 func (ml *MemberList) refuteSelf(incoming *Member) {
+	if ml.leaving {
+		return
+	}
 	switch {
 	case incoming.Incarnation > ml.self.Incarnation:
 		ml.self.Incarnation = incoming.Incarnation + 1
@@ -371,6 +379,24 @@ func (ml *MemberList) MarkDead(id string) {
 	}
 	m.Status = MemberDead
 	cp := *m
+	onChange := ml.onChange
+	ml.mu.Unlock()
+
+	fire(onChange, []memberEvent{{&cp, MemberDead}})
+}
+
+// Leave marks this node dead as part of a graceful shutdown. It bumps the
+// heartbeat along with the status: each gossip round bumps the heartbeat
+// before sending, so peers already hold the current (incarnation, heartbeat),
+// and a dead entry at the same pair would not supersede it. It also stops
+// refutation, so the node does not argue with its own dead notice.
+func (ml *MemberList) Leave() {
+	ml.mu.Lock()
+	ml.leaving = true
+	ml.self.Status = MemberDead
+	ml.self.Heartbeat++
+	ml.self.UpdatedAt = time.Now()
+	cp := *ml.self
 	onChange := ml.onChange
 	ml.mu.Unlock()
 

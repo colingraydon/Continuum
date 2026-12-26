@@ -233,9 +233,10 @@ func (g *Gossiper) selectPeers() []*Member {
 // NotifyDead marks self as dead in the member list and broadcasts the updated
 // state to all currently alive peers. Called during graceful shutdown so peers
 // stop routing traffic to this node immediately rather than waiting for the
-// stale threshold.
+// stale threshold. See MemberList.Leave for why the notice supersedes the
+// entry peers already hold.
 func (g *Gossiper) NotifyDead() {
-	g.memberList.MarkDead(g.selfID)
+	g.memberList.Leave()
 
 	peers := g.memberList.GetAlive()
 	members := g.memberList.GetAll()
