@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -17,21 +16,17 @@ func (r *responseRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-// metricsMiddleware records each request's count and latency. It wraps the
-// mux, so by the time next returns the mux has set req.Pattern.
-func metricsMiddleware(next http.Handler) http.Handler {
+// metricsMiddleware reports each request's method, route, status and latency
+// to obs. It wraps the mux, so by the time next returns the mux has set
+// req.Pattern.
+func metricsMiddleware(obs Observer, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		start := time.Now()
 
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, req)
 
-		duration := time.Since(start).Seconds()
-		status := fmt.Sprintf("%d", rec.status)
-		method, path := metricMethod(req.Method), metricPath(req.Pattern)
-
-		httpRequestsTotal.WithLabelValues(method, path, status).Inc()
-		httpRequestDuration.WithLabelValues(method, path).Observe(duration)
+		obs.HTTPRequest(metricMethod(req.Method), metricPath(req.Pattern), rec.status, time.Since(start))
 	})
 }
 

@@ -56,7 +56,8 @@ flowchart TD
 | Anti-Entropy | `internal/antientropy` | Background Merkle-tree repair of divergent replicas |
 | Hint Store | `internal/hintstore` | Durability buffer for writes to temporarily-down replicas |
 | Stats | `internal/stats` | Aggregates ring and gossip state into a single view |
-| HTTP API | `api` | Transport, read repair, data migration, Prometheus metrics |
+| Metrics | `internal/metrics` | The only package that imports Prometheus. Owns the node's registry and implements `api.Observer` |
+| HTTP API | `api` | Transport, read repair, data migration. Reports request events to an injected `Observer` |
 
 Each internal package has a strict boundary. The ring knows nothing about HTTP or membership. The gossip layer knows nothing about storage or replication. Wiring happens entirely in `main.go`.
 
@@ -64,7 +65,7 @@ Each internal package has a strict boundary. The ring knows nothing about HTTP o
 
 A `PUT /keys/:key` call flows like this:
 
-1. `metricsMiddleware` records latency and request count.
+1. `metricsMiddleware` reports latency and request count to the handler's `Observer`.
 2. The `PutKey` handler decodes `{"value": "...", "clocks": {...}}`.
 3. The handler increments its own vector clock entry and writes to the local `Store`. With `DATA_DIR` set, the write is appended to the WAL and fsynced before the in-memory state is modified. A fsync failure returns 503 without fan-out.
 4. `ring.GetHealthyReplicationNodes(key, factor)` returns the first N *healthy* nodes clockwise. When nodes advertise `SELF_ZONE`, these nodes are spread across failure-domain zones. This is a sloppy quorum: unhealthy home replicas are skipped in favor of substitutes, and each skipped intended owner gets a hint.

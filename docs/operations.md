@@ -136,7 +136,7 @@ This sends 1,000 random PUT requests to the specified node.
 
 ## Prometheus Metrics
 
-Each node exposes its metrics at `GET /metrics` on its HTTP port.
+Each node exposes its metrics at `GET /metrics` on its HTTP port. They live on a registry the node owns (`internal/metrics`), which also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors. The ring, membership and block cache gauges are read when Prometheus scrapes, so they are current whether or not anyone calls `GET /stats`.
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |

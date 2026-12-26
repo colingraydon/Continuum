@@ -8,7 +8,6 @@ import (
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // BuildMux registers all routes for h and wraps them in metrics middleware.
@@ -38,8 +37,10 @@ func newMux(h *Handler) http.Handler {
 	mux.HandleFunc("GET /sync/bucket-keys", h.GetSyncBucketKeys)
 	mux.HandleFunc("POST /sync/keys", h.GetSyncKeys)
 	mux.HandleFunc("POST /sync/push", h.PushSyncEntries)
-	mux.Handle("GET /metrics", promhttp.Handler())
-	return metricsMiddleware(h.requirePeer(mux))
+	if h.metricsHandler != nil {
+		mux.Handle("GET /metrics", h.metricsHandler)
+	}
+	return metricsMiddleware(h.observer, h.requirePeer(mux))
 }
 
 // isPeerRequest reports whether req is node-to-node traffic: a replica
