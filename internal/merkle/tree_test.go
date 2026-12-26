@@ -249,6 +249,18 @@ func TestComputeBucketHash(t *testing.T) {
 	}
 }
 
+// A key followed by its 4-byte hash must not be readable as a different split
+// into keys and hashes: {"x": "ABCD", "y": 7} and {"xABCDy": 7} once hashed to
+// the same bytes. The tree's buckets use the same function (checked above).
+func TestBucketHashFramesKeyLength(t *testing.T) {
+	const abcd = 0x41424344 // "ABCD" big-endian
+	a := map[string]uint32{"x": abcd, "y": 7}
+	b := map[string]uint32{"xABCDy": 7}
+	if ComputeBucketHash(a) == ComputeBucketHash(b) {
+		t.Errorf("%v and %v hash equal", a, b)
+	}
+}
+
 func TestComputeRootHash(t *testing.T) {
 	// Deterministic for the same input.
 	h1 := ComputeRootHash([]uint32{1, 2, 3})
