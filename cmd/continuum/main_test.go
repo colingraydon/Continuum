@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/colingraydon/continuum/api"
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/tlsconf"
 	"github.com/colingraydon/continuum/tests/harness"
@@ -432,5 +433,17 @@ func TestLoadConfig_GossipKey(t *testing.T) {
 	t.Setenv("GOSSIP_KEY", "")
 	if keys := loadConfig().gossipKeys; keys != nil {
 		t.Fatalf("empty GOSSIP_KEY parsed to %d keys, want none", len(keys))
+	}
+}
+
+func TestLoadConfig_APIToken(t *testing.T) {
+	tok := strings.Repeat("t", apitoken.MinBytes)
+	t.Setenv("API_TOKEN", tok+","+strings.Repeat("u", apitoken.MinBytes))
+	if toks := loadConfig().apiTokens; len(toks) != 2 || toks[0] != tok {
+		t.Fatalf("API_TOKEN with two tokens parsed to %v", toks)
+	}
+	t.Setenv("API_TOKEN", "")
+	if toks := loadConfig().apiTokens; toks != nil {
+		t.Fatalf("empty API_TOKEN parsed to %v, want nil (auth off)", toks)
 	}
 }

@@ -182,6 +182,7 @@ func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.St
 	ae.SetSyncInterval(cfg.syncInterval)
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
+	ae.SetAPITokens(cfg.apiTokens)
 	s.SetOnUpdate(ae.Update)
 	s.SetOnEvict(ae.RemoveFromTrees)
 	ae.Start(ctx)
@@ -205,6 +206,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
 		TLS:                   clientTLS,
 		RequirePeerCert:       cfg.tls.RequirePeer,
+		APITokens:             cfg.apiTokens,
 	}, n.hints)
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.

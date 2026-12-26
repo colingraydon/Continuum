@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
@@ -126,6 +127,13 @@ func (m *Manager) SetTLS(cfg *tls.Config) {
 		t.TLSClientConfig = cfg
 		m.client.Transport = t
 	}
+}
+
+// SetAPITokens makes sync requests carry the cluster API token (see
+// internal/apitoken). Call after SetTLS and SetHTTPTransport, since it wraps
+// whichever transport they installed. Empty tokens change nothing.
+func (m *Manager) SetAPITokens(t apitoken.Tokens) {
+	m.client.Transport = apitoken.Transport(t, m.client.Transport)
 }
 
 // syncURL is the URL of path on the peer at addr.

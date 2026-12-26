@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/colingraydon/continuum/api"
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -660,5 +661,47 @@ func TestSetTLS(t *testing.T) {
 	m2.SetTLS(cfg)
 	if m2.client.Transport != injected {
 		t.Fatal("SetTLS replaced an injected transport")
+	}
+}
+
+// authRecordingTransport records each request's Authorization header.
+type authRecordingTransport struct{ recordingTransport }
+
+func (rt *authRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	rt.seen = append(rt.seen, req.Header.Get("Authorization"))
+	rt.mu.Unlock()
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header), Request: req}, nil
+}
+
+func TestSetAPITokens_SyncRequestsCarryToken(t *testing.T) {
+	// Arrange: a peer with API_TOKEN set refuses sync requests without it.
+	r, s, _ := newSyncNode(t, "node1")
+	mgr := New(r, s, "node1", 2, time.Second)
+	rt := &authRecordingTransport{}
+	mgr.SetHTTPTransport(rt)
+	tok := strings.Repeat("t", apitoken.MinBytes)
+
+	// Act: wrap after the transport is installed, as main does.
+	mgr.SetAPITokens(apitoken.Tokens{tok})
+	if _, err := mgr.fetchSyncState("replica:9999", 42); err != nil {
+		t.Fatalf("fetchSyncState: %v", err)
+	}
+
+	// Assert
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.seen) != 1 || rt.seen[0] != "Bearer "+tok {
+		t.Errorf("sync request Authorization = %q, want the bearer token", rt.seen)
+	}
+}
+
+func TestSetAPITokens_EmptyLeavesTransport(t *testing.T) {
+	m := newBare(ring.NewRing(10), store.New(), "self", 2, time.Second)
+	injected := &http.Transport{}
+	m.SetHTTPTransport(injected)
+	m.SetAPITokens(nil)
+	if m.client.Transport != injected {
+		t.Error("SetAPITokens(nil) replaced the transport")
 	}
 }
