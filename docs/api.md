@@ -282,3 +282,5 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip |
+| `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
+| `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
