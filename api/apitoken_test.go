@@ -29,6 +29,7 @@ func newTokenServer(t *testing.T, id string, tokens apitoken.Tokens) *httptest.S
 		ReplicaTimeout: time.Second, APITokens: tokens,
 	}, nil))
 	t.Cleanup(srv.Close)
+	ml.Add(id, serverAddress(srv)) // self on its own ring, as main.go does
 	return srv
 }
 
@@ -59,6 +60,9 @@ func meshTokenServers(t *testing.T, token string, srvs map[string]*httptest.Serv
 	t.Helper()
 	for _, a := range srvs {
 		for id, b := range srvs {
+			if a == b {
+				continue // each server already holds itself
+			}
 			body := `{"id":"` + id + `","address":"` + serverAddress(b) + `"}`
 			if code := tokenRequest(t, a, http.MethodPost, "/nodes", body, token); code >= 300 {
 				t.Fatalf("register %s: %d", id, code)

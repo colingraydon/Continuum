@@ -115,6 +115,38 @@ func TestRemoveNodeMissingID(t *testing.T) {
 	}
 }
 
+// TestNodesRejectSelfID: POST or DELETE /nodes naming this node's own ID would
+// overwrite or bury the entry the node gossips about itself, cutting it off
+// from the cluster. Both must be refused, leaving self alive.
+func TestNodesRejectSelfID(t *testing.T) {
+	cases := []struct {
+		name string
+		req  *http.Request
+		call func(*Handler, http.ResponseWriter, *http.Request)
+	}{
+		{"post", httptest.NewRequest(http.MethodPost, "/nodes", bytes.NewBufferString(`{"id": "self", "address": "10.0.0.9"}`)), (*Handler).AddNode},
+		{"delete", httptest.NewRequest(http.MethodDelete, "/nodes/self", nil), (*Handler).RemoveNode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t)
+			w := httptest.NewRecorder()
+
+			tc.call(h, w, tc.req)
+
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("expected 400, got %d", w.Code)
+			}
+			if got := h.nodeStatus("self"); got != "alive" {
+				t.Errorf("self status after rejected request: got %s, want alive", got)
+			}
+			if m, _ := h.memberList.Get("self"); m.Address != "localhost" {
+				t.Errorf("self address changed to %q", m.Address)
+			}
+		})
+	}
+}
+
 func TestGetNodes(t *testing.T) {
 	// Arrange
 	h := newTestHandler(t)
