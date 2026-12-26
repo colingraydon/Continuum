@@ -23,10 +23,13 @@ import (
 // Metrics owns a node's registry and its event-driven series. It implements
 // api.Observer.
 type Metrics struct {
-	reg            *prometheus.Registry
-	httpRequests   *prometheus.CounterVec
-	httpDuration   *prometheus.HistogramVec
-	ringKeyLookups prometheus.Counter
+	reg             *prometheus.Registry
+	httpRequests    *prometheus.CounterVec
+	httpDuration    *prometheus.HistogramVec
+	ringKeyLookups  prometheus.Counter
+	aeVnodeSyncs    *prometheus.CounterVec
+	aeKeysPushed    prometheus.Counter
+	aeTombstonesGCd prometheus.Counter
 }
 
 // New returns Metrics on a fresh registry that also carries the Go runtime
@@ -48,11 +51,24 @@ func New() (*Metrics, error) {
 			Name: "continuum_ring_key_lookups_total",
 			Help: "Total number of key lookups performed",
 		}),
+		aeVnodeSyncs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "continuum_antientropy_vnode_syncs_total",
+			Help: "Anti-entropy vnode comparisons with a replica, by result (in_sync, repaired, failed)",
+		}, []string{"result"}),
+		aeKeysPushed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_antientropy_keys_pushed_total",
+			Help: "Entries anti-entropy sent to replicas while repairing divergent vnodes",
+		}),
+		aeTombstonesGCd: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_antientropy_tombstones_purged_total",
+			Help: "Tombstones removed by anti-entropy GC after the tombstone GC window",
+		}),
 	}
 	for _, c := range []prometheus.Collector{
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.httpRequests, m.httpDuration, m.ringKeyLookups,
+		m.aeVnodeSyncs, m.aeKeysPushed, m.aeTombstonesGCd,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
@@ -70,6 +86,17 @@ func (m *Metrics) HTTPRequest(method, route string, status int, elapsed time.Dur
 
 // KeyLookup records one coordinator replica-set lookup for a key read.
 func (m *Metrics) KeyLookup() { m.ringKeyLookups.Inc() }
+
+// VnodeSynced records one anti-entropy vnode comparison. It implements
+// antientropy.Observer.
+func (m *Metrics) VnodeSynced(result string, keysPushed int) {
+	m.aeVnodeSyncs.WithLabelValues(result).Inc()
+	m.aeKeysPushed.Add(float64(keysPushed))
+}
+
+// TombstonesPurged records one anti-entropy GC pass. It implements
+// antientropy.Observer.
+func (m *Metrics) TombstonesPurged(n int) { m.aeTombstonesGCd.Add(float64(n)) }
 
 // RegisterCluster exposes ring size, membership health and key distribution,
 // read from stats at scrape time. Reading at scrape keeps them current: they

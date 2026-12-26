@@ -196,3 +196,25 @@ func TestRegisterHints_ReadsAtScrape(t *testing.T) {
 		t.Errorf("pending series after delivery = %d (%v), want 0", n, err)
 	}
 }
+
+func TestAntiEntropyEvents(t *testing.T) {
+	m := mustNew(t)
+
+	m.VnodeSynced("in_sync", 0)
+	m.VnodeSynced("repaired", 4)
+	m.VnodeSynced("repaired", 1)
+	m.TombstonesPurged(3)
+
+	if got := testutil.ToFloat64(m.aeVnodeSyncs.WithLabelValues("repaired")); got != 2 {
+		t.Errorf("repaired syncs = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(m.aeVnodeSyncs.WithLabelValues("in_sync")); got != 1 {
+		t.Errorf("in_sync syncs = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.aeKeysPushed); got != 5 {
+		t.Errorf("keys pushed = %v, want 5", got)
+	}
+	if got := testutil.ToFloat64(m.aeTombstonesGCd); got != 3 {
+		t.Errorf("tombstones purged = %v, want 3", got)
+	}
+}

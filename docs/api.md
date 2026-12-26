@@ -284,3 +284,6 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip |
 | `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
 | `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
+| `continuum_antientropy_vnode_syncs_total` | Counter | Anti-entropy vnode comparisons with a replica, by `result`: `in_sync` (Merkle roots matched), `repaired` (divergent buckets reconciled), `failed` (retried on a later round) |
+| `continuum_antientropy_keys_pushed_total` | Counter | Entries anti-entropy sent to replicas while repairing |
+| `continuum_antientropy_tombstones_purged_total` | Counter | Tombstones removed by GC after the tombstone GC window |

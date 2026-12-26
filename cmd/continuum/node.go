@@ -186,7 +186,7 @@ func merkleSnapshotPath(dataDir string) string {
 
 // startAntiEntropy builds the anti-entropy manager, hooks it to store
 // updates and evictions, and starts its sync loop.
-func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.Store, clientTLS *tls.Config, merklePath string) *antientropy.Manager {
+func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.Store, clientTLS *tls.Config, merklePath string, obs antientropy.Observer) *antientropy.Manager {
 	ae := antientropy.NewWithSnapshot(r, s, cfg.selfID, cfg.replicationFactor, cfg.replicaTimeout, merklePath)
 	if clientTLS != nil {
 		ae.SetTLS(clientTLS)
@@ -194,6 +194,7 @@ func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.St
 	ae.SetSyncInterval(cfg.syncInterval)
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
+	ae.SetObserver(obs)
 	s.SetOnUpdate(ae.Update)
 	s.SetOnEvict(ae.RemoveFromTrees)
 	ae.Start(ctx)
