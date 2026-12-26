@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -199,5 +200,38 @@ func TestDeleteKey_InvalidBody(t *testing.T) {
 	h.DeleteKey(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for invalid body, got %d", w.Code)
+	}
+}
+
+// TestReplicaSubWriteDoesNotFollowRedirect pins that a replica answering a
+// sub-write with a redirect is a failed ack. Following it would resend the
+// same method and body to whatever path the replica named, so the write
+// would land on a different key and still count toward W.
+func TestReplicaSubWriteDoesNotFollowRedirect(t *testing.T) {
+	var redirectedHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/keys/k", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/keys/elsewhere", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/keys/elsewhere", func(w http.ResponseWriter, r *http.Request) {
+		redirectedHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	rep := httptest.NewServer(mux)
+	defer rep.Close()
+
+	h := newTestHandler(t)
+	h.writeQuorum = 2
+	h.ring.AddNode("self", "localhost:1")
+	h.ring.AddNode("rep", rep.Listener.Addr().String())
+
+	w := httptest.NewRecorder()
+	h.PutKey(w, httptest.NewRequest(http.MethodPut, "/keys/k", strings.NewReader(`{"value":"v"}`)))
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("PUT with a redirecting replica: got %d, want 503 (no second ack)", w.Code)
+	}
+	if n := redirectedHits.Load(); n != 0 {
+		t.Errorf("coordinator followed the replica's redirect %d times", n)
 	}
 }
