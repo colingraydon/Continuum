@@ -14,8 +14,10 @@ import (
 	"github.com/colingraydon/continuum/internal/antientropy"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
+	"github.com/colingraydon/continuum/internal/metrics"
 	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
+	"github.com/colingraydon/continuum/internal/stats"
 	"github.com/colingraydon/continuum/internal/store"
 )
 
@@ -33,6 +35,17 @@ type node struct {
 	server         *http.Server
 	compactionDone chan struct{}
 	merklePath     string
+	// metrics is the node's Prometheus registry and the handler's Observer.
+	metrics *metrics.Metrics
+}
+
+// mustNewMetrics builds the node's metrics registry. A failure is fatal.
+func mustNewMetrics() *metrics.Metrics {
+	m, err := metrics.New()
+	if err != nil {
+		log.Fatalf("metrics: %v", err)
+	}
+	return m
 }
 
 // memoryOnlyWarning is logged at startup when DATA_DIR is empty. Running
@@ -52,13 +65,15 @@ func warnIfMemoryOnly(dataDir string) {
 
 // mustRecoverStore recovers the store from DATA_DIR (or opens a memory-only
 // one) and registers its block-cache metrics. A recovery failure is fatal.
-func mustRecoverStore(cfg config) (*store.Store, *persistence) {
+func mustRecoverStore(cfg config, m *metrics.Metrics) (*store.Store, *persistence) {
 	warnIfMemoryOnly(cfg.dataDir)
 	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, cfg.gcTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
 	if err != nil {
 		log.Fatalf("persist: recover failed: %v", err)
 	}
-	api.RegisterBlockCacheMetrics(s.BlockCacheStats)
+	if err := m.RegisterBlockCache(s.BlockCacheStats); err != nil {
+		log.Fatalf("metrics: block cache: %v", err)
+	}
 	return s, persist
 }
 
@@ -70,9 +85,6 @@ func newRing(cfg config) *ring.Ring {
 		r.SetDCReplication(cfg.dcReplication)
 		log.Printf("multi-DC placement: %v (total RF %d)", cfg.dcReplication, cfg.replicationFactor)
 	}
-	r.SetUpdateCallback(func(nodeCount, vnodeCount int) {
-		api.UpdateRingMetrics(nodeCount, vnodeCount)
-	})
 	return r
 }
 
@@ -174,7 +186,7 @@ func merkleSnapshotPath(dataDir string) string {
 
 // startAntiEntropy builds the anti-entropy manager, hooks it to store
 // updates and evictions, and starts its sync loop.
-func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.Store, clientTLS *tls.Config, merklePath string) *antientropy.Manager {
+func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.Store, clientTLS *tls.Config, merklePath string, obs antientropy.Observer) *antientropy.Manager {
 	ae := antientropy.NewWithSnapshot(r, s, cfg.selfID, cfg.replicationFactor, cfg.replicaTimeout, merklePath)
 	if clientTLS != nil {
 		ae.SetTLS(clientTLS)
@@ -183,6 +195,7 @@ func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.St
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
 	ae.SetGCTTL(cfg.gcTTL)
+	ae.SetObserver(obs)
 	s.SetOnUpdate(ae.Update)
 	s.SetOnEvict(ae.RemoveFromTrees)
 	ae.Start(ctx)
@@ -206,7 +219,14 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
 		TLS:                   clientTLS,
 		RequirePeerCert:       cfg.tls.RequirePeer,
+		Observer:              n.metrics,
+		MetricsHandler:        n.metrics.Handler(),
 	}, n.hints)
+	// Ring and membership gauges are read at scrape time, so they stay
+	// current whether or not anyone calls GET /stats.
+	if err := n.metrics.RegisterCluster(stats.NewAggregator(r, n.members).GetStats); err != nil {
+		log.Fatalf("metrics: cluster: %v", err)
+	}
 	// Serve anti-entropy sync state from the manager's incrementally-maintained
 	// Merkle trees instead of rescanning the store on every sync request.
 	h.SetSyncTreeProvider(n.antiEntropy)

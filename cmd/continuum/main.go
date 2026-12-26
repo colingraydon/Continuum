@@ -586,14 +586,17 @@ func compactFully(ctx context.Context, s *store.Store, gcTTL time.Duration) {
 
 func main() {
 	cfg := loadConfig()
-	n := &node{cfg: cfg, merklePath: merkleSnapshotPath(cfg.dataDir)}
+	n := &node{cfg: cfg, merklePath: merkleSnapshotPath(cfg.dataDir), metrics: mustNewMetrics()}
 
 	// Recover persisted state before anything else touches the store. The
 	// downtime gate may discard local data and force a fresh bootstrap; the
 	// seed-node bootstrap path below handles that case naturally.
-	n.store, n.persist = mustRecoverStore(cfg)
+	n.store, n.persist = mustRecoverStore(cfg, n.metrics)
 	r := newRing(cfg)
 	n.hints = openHintStore(cfg.dataDir, cfg.hintCapPerNode, cfg.hintTTL)
+	if err := n.metrics.RegisterHints(n.hints.Pending, n.hints.Lost); err != nil {
+		log.Fatalf("metrics: hints: %v", err)
+	}
 
 	var hptr atomic.Pointer[api.Handler]
 	n.members = newMemberList(cfg, r, &hptr)
@@ -614,7 +617,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("tls: %v", err)
 	}
-	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath)
+	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath, n.metrics)
 	n.startHandler(r, clientTLS)
 	hptr.Store(n.handler)
 
