@@ -82,8 +82,11 @@ func (h *Handler) pullVnodeRange(srcAddr string, vnodeHash uint32) error {
 }
 
 // collectKeyForPush adds the given key's siblings to toPush, keyed by the
-// address of each alive non-self replica that owns the key.
-func (h *Handler) collectKeyForPush(key string, toPush map[string]map[string][]SyncSibling) {
+// address of each alive node that owns the key on after, the ring as it will
+// be once this node has left. That set includes the node that inherits this
+// node's slot; the current replica set does not, and at RF=1 it holds no one
+// but this node.
+func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[string]map[string][]SyncSibling) {
 	entry, ok, err := h.store.Get(key)
 	if err != nil {
 		log.Printf("migration: read %s: %v", key, err)
@@ -96,11 +99,7 @@ func (h *Handler) collectKeyForPush(key string, toPush map[string]map[string][]S
 	for i, sib := range entry.Siblings {
 		sibs[i] = SyncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
 	}
-	nodes := h.ring.GetReplicationNodes(key, h.replicationFactor)
-	for _, n := range nodes {
-		if n.ID == h.selfID {
-			continue
-		}
+	for _, n := range after.GetReplicationNodes(key, h.replicationFactor) {
 		m, ok := h.memberList.Get(n.ID)
 		if !ok || m.Status != gossip.MemberAlive {
 			continue
@@ -112,10 +111,12 @@ func (h *Handler) collectKeyForPush(key string, toPush map[string]map[string][]S
 	}
 }
 
-// PushKeysToSuccessors sends all locally-held keys to the alive replica nodes
-// in a single batched push per target. Called during graceful shutdown after the
-// HTTP drain so data survives a planned node departure.
+// PushKeysToSuccessors sends all locally-held keys to the alive nodes that
+// replicate them once this node is gone, in a single batched push per target.
+// Called during graceful shutdown after the HTTP drain, while this node is
+// still on its own ring, so data survives a planned node departure.
 func (h *Handler) PushKeysToSuccessors() {
+	after := h.ring.Without(h.selfID)
 	toPush := make(map[string]map[string][]SyncSibling) // addr → key → siblings
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
@@ -123,7 +124,7 @@ func (h *Handler) PushKeysToSuccessors() {
 		return
 	}
 	for key := range hashes {
-		h.collectKeyForPush(key, toPush)
+		h.collectKeyForPush(after, key, toPush)
 	}
 
 	log.Printf("migration: pushing keys to %d successor nodes", len(toPush))

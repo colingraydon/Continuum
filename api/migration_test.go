@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -164,6 +165,85 @@ func TestPushKeysToSuccessors_SendsToAliveReplicas(t *testing.T) {
 	}
 	if len(entry.Siblings) != 1 || entry.Siblings[0].Value != "push-value" {
 		t.Errorf("unexpected entry on node2: %+v", entry)
+	}
+}
+
+// leaveCluster is a three-node ring a, b, c at the given RF, seen from a (the
+// node about to leave). b and c run real servers so pushes land in their
+// stores.
+type leaveCluster struct {
+	leaving *Handler
+	peers   map[string]*Handler
+}
+
+func newLeaveCluster(t *testing.T, rf int) leaveCluster {
+	t.Helper()
+	_, a := newMigrationTestNode(t, "a", rf, 1, 1)
+	lc := leaveCluster{leaving: a, peers: map[string]*Handler{}}
+	addrs := map[string]string{"a": "127.0.0.1:0"}
+	for _, id := range []string{"b", "c"} {
+		srv, h := newMigrationTestNode(t, id, rf, 1, 1)
+		lc.peers[id] = h
+		addrs[id] = serverAddress(srv)
+		a.memberList.Add(id, addrs[id])
+	}
+	for _, h := range []*Handler{a, lc.peers["b"], lc.peers["c"]} {
+		for id, addr := range addrs {
+			h.ring.AddNode(id, addr)
+		}
+	}
+	return lc
+}
+
+// heirKey finds a key a replicates now whose replica set without a holds a
+// node that does not replicate it now: the node that inherits a's slot.
+func (lc leaveCluster) heirKey(t *testing.T, rf int) (key, heir string) {
+	t.Helper()
+	after := lc.leaving.ring.Without("a")
+	for i := 0; i < 1000; i++ {
+		k := fmt.Sprintf("leave-%d", i)
+		now := lc.leaving.ring.GetReplicationNodes(k, rf)
+		if !nodeInList(now, "a") {
+			continue
+		}
+		for _, n := range after.GetReplicationNodes(k, rf) {
+			if !nodeInList(now, n.ID) {
+				return k, n.ID
+			}
+		}
+	}
+	t.Fatal("no key with a new heir found")
+	return "", ""
+}
+
+func nodeInList(nodes []*ring.Node, id string) bool {
+	for _, n := range nodes {
+		if n.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPushKeysToSuccessors_ReachesNodeThatTakesOver covers #155: a graceful
+// leave must push each key to the node that inherits the leaving node's slot,
+// not only to the replicas that already hold it. At RF=1 the current replica
+// set minus self is empty, so without this every key on the leaving node was
+// lost.
+func TestPushKeysToSuccessors_ReachesNodeThatTakesOver(t *testing.T) {
+	for _, rf := range []int{1, 2} {
+		t.Run(fmt.Sprintf("rf=%d", rf), func(t *testing.T) {
+			lc := newLeaveCluster(t, rf)
+			key, heir := lc.heirKey(t, rf)
+			lc.leaving.store.Put(key, "survives", store.VectorClockVersion{Clocks: map[string]uint64{"a": 1}})
+
+			lc.leaving.PushKeysToSuccessors()
+
+			entry, ok, _ := lc.peers[heir].store.Get(key)
+			if !ok || len(entry.Siblings) != 1 || entry.Siblings[0].Value != "survives" {
+				t.Fatalf("heir %s must receive %q on leave, got ok=%v %+v", heir, key, ok, entry)
+			}
+		})
 	}
 }
 
