@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -39,7 +40,7 @@ func newMux(h *Handler) http.Handler {
 	mux.HandleFunc("POST /sync/keys", h.GetSyncKeys)
 	mux.HandleFunc("POST /sync/push", h.PushSyncEntries)
 	mux.Handle("GET /metrics", promhttp.Handler())
-	return metricsMiddleware(h.requirePeer(mux))
+	return metricsMiddleware(apitoken.Require(h.apiTokens, h.requirePeer(mux)))
 }
 
 // isPeerRequest reports whether req is node-to-node traffic: a replica

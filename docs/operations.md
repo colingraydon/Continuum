@@ -22,6 +22,7 @@
 | `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
 | `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
+| `API_TOKEN` | (none) | Shared secret, at least 32 bytes. When set, every HTTP request except `GET /health` and `GET /metrics` needs `Authorization: Bearer <token>`, and nodes send it on their own node-to-node requests. Comma-separate two tokens to rotate (send the first, accept any). Use it with TLS. See [Security](security.md#api-token) |
 | `GOSSIP_KEY` | (none) | Shared secret, at least 32 bytes, that signs and verifies every gossip datagram. Comma-separate two keys to rotate (sign with the first, accept any). See [Security](security.md#gossip-authentication) |
 | `SEED_NODES` | (none) | Comma-separated HTTP addresses to bootstrap from on first join |
 | `SELF_WEIGHT` | `1.0` | Capacity weight for vnode allocation. `2.0` gives twice the vnodes. Capped at `16` |
