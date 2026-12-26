@@ -193,26 +193,18 @@ func TestSimCrossDCPartition_LocalOneServesFromEitherSide(t *testing.T) {
 	}
 }
 
-// TestSimCrossDCHintOverflow_ResyncRepairs is the scenario the hint-overflow
-// escalation exists for, and it is deliberately built so that only the
-// escalation can pass it.
+// TestSimCrossDCHintOverflow_ResyncRepairs checks the hint-overflow
+// escalation, and is built so that only the escalation can pass it. A long DC
+// outage overflows the per-node hint cap, and the evicted writes have no fast
+// path left.
 //
-// A prolonged DC outage accumulates hints at write rate against a fixed
-// per-node cap. Past the cap the oldest hints are evicted: those writes are now
-// absent from every fast path, and the documented backstop — anti-entropy —
-// only recovers them when its round-robin cursor happens upon their vnodes,
-// which for a remote DC is the WAN cadence times the vnode count.
+//   - hintCap is 5 against 30 writes, so 25 hints per target are evicted.
+//   - crossDCSyncEvery is 1000, which keeps background WAN anti-entropy out of
+//     the assertion window. Only the escalation's ResyncWithNode pass can carry
+//     those keys west.
 //
-// The topology forces that gap into the open:
-//
-//   - hintCap is 5 against 30 writes, so 25 hints per target are evicted. Those
-//     keys have no hint left to deliver.
-//   - crossDCSyncEvery is 1000, which at this harness's timings parks the
-//     background WAN cycle far outside the assertion window. Nothing but the
-//     escalation's direct ResyncWithNode pass can carry those keys west.
-//
-// Removing h.SetResyncTrigger from the harness wiring fails this test with all
-// 25 evicted keys missing, while the five that still had hints arrive.
+// Removing h.SetResyncTrigger from the harness wiring fails this test: all 25
+// evicted keys are missing, while the five that kept their hints arrive.
 func TestSimCrossDCHintOverflow_ResyncRepairs(t *testing.T) {
 	c := newSimCluster(t, simConfig{
 		nodes:            6,

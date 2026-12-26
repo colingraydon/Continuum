@@ -535,7 +535,7 @@ func (s *Store) walAppendSyncLocked(payload []byte) error {
 //
 // Safety: only call after bidirectional anti-entropy has had time to propagate
 // tombstones to all replicas. maxAge must be longer than the maximum expected
-// propagation window (see gcTTL in the anti-entropy manager).
+// propagation window (see antientropy.GCTTL).
 func (s *Store) GCTombstones(maxAge time.Duration) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

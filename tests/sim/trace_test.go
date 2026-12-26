@@ -17,31 +17,24 @@ import (
 // Trace conformance: record what a real cluster does, then make TLC replay it
 // against specs/Replication.tla.
 //
-// The other direction of verification asks "does the model satisfy its
-// invariants". This asks the question that actually connects the model to the
-// code: **did the running system only ever do things the model permits?** If
-// TLC cannot take the step an observation demands, the implementation left the
-// behaviour the specification describes - and TLC names the exact step.
+// Model checking asks whether the model satisfies its invariants. This asks
+// whether the running system only did things the model permits: if TLC cannot
+// take the step an observation demands, it names that step.
 //
-// The scenario is deliberately small and driven entirely from the test. Trace
-// validation needs every event attributable, so a randomized background
-// workload would only add events nothing can explain.
+// The scenario is small and driven entirely by the test, because every event
+// in the trace must be explainable; a random background workload is not.
 //
-// Fidelity is bounded by what the harness can observe without instrumenting
-// production internals. A store callback reveals *that* a replica now holds a
-// version, not *which mechanism* delivered it - fan-out, hinted handoff, or
-// anti-entropy all look identical from there. The trace therefore records the
-// observation and lets the spec supply any action consistent with it (see
-// DeliverStep in specs/Trace.tla). That is a weaker claim than naming the
-// mechanism, and an honest one: the check is that *some* legal step explains
-// what happened, not that we know which.
+// A store callback shows that a replica now holds a version, not which
+// mechanism delivered it (fan-out, hinted handoff or anti-entropy). So the
+// trace records the observation and the spec may take any action consistent
+// with it (DeliverStep in specs/Trace.tla): the check is that some legal step
+// explains each event.
 //
-// Versions are resolved from entry hashes by order of first appearance rather
-// than by reading the entry: the store fires onUpdate while holding its mutex,
-// so reading it back from the callback deadlocks. The scenario is strictly
-// sequential - the write settles before the delete is issued - so first
-// appearance is the version order, and the test asserts exactly two distinct
-// hashes to keep that assumption from failing silently.
+// Versions are numbered by first appearance of their entry hash, because the
+// store fires onUpdate under its mutex and reading the entry back from the
+// callback would deadlock. The scenario is sequential (the write settles
+// before the delete), so first appearance is the version order; the test
+// asserts exactly two distinct hashes so that assumption cannot fail silently.
 
 const (
 	traceKey = "trace-key"

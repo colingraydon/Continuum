@@ -95,20 +95,14 @@ func (h *Handler) DeliverPendingHints() {
 	}
 }
 
-// OnHintLoss escalates dropped hints to a bulk anti-entropy pass. It is the
-// handler the hint store calls when buffered hints for a node are discarded
-// undelivered — the per-node cap overflowing, or hints aging past their TTL.
+// OnHintLoss is the hint store's loss handler: it runs when hints for a node
+// are dropped undelivered, by the per-node cap or the TTL. It schedules a
+// targeted anti-entropy pass for that node, so the lost writes are repaired
+// soon after the node is back instead of whenever the round-robin cycle
+// reaches their vnodes (slowest for a remote DC).
 //
-// Both are expected under a prolonged outage: a dark DC accumulates hints at
-// write rate against a fixed cap, and beyond it the oldest writes are dropped.
-// Anti-entropy is the documented backstop, but on its own it only repairs those
-// keys when the round-robin cycle happens upon their vnodes, which for a remote
-// DC is now the slow cadence times the vnode count. Escalating turns "we will
-// notice eventually" into a bounded repair pass that starts as soon as the
-// target is reachable.
-//
-// The pass is deferred until the node is actually alive: running it against a
-// still-dark DC would burn a full vnode sweep on connection timeouts.
+// The pass waits until the node is alive: against a node that is still down it
+// would spend a full vnode sweep on connection timeouts.
 func (h *Handler) OnHintLoss(nodeID string, dropped int) {
 	log.Printf("hinted handoff: dropped %d undelivered hints for %s; scheduling anti-entropy resync", dropped, nodeID)
 	if h.resync == nil {

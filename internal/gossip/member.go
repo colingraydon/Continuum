@@ -385,15 +385,12 @@ func (ml *MemberList) Add(id, address string) {
 // gossip on. An empty gossipAddr leaves senders on the legacy assumption that
 // the member shares their gossip port.
 //
-// Re-registering a member we already hold advances past its current
-// incarnation rather than restarting at zero. Incarnation is the primary
-// precedence key in Merge, so a zero-incarnation entry loses to every copy of
-// the state it was meant to replace: registering a node that peers still
-// believe dead at incarnation N would be reverted by the next gossip round
-// carrying that entry, evicting the node from the ring again. Since only the
-// node itself may advance its own incarnation, this cannot be an arbitrary
-// jump — one past what we hold is exactly enough to supersede the stale claim
-// without racing the node's own refutation.
+// Re-registering a member we already hold sets its incarnation to one past
+// the current value instead of zero. Incarnation decides precedence in Merge,
+// so a zero entry would lose to the stale state it replaces (peers that think
+// the node is dead at incarnation N would evict it again on the next round).
+// One past is enough to win without racing the node's own refutation, since
+// only the node itself advances its incarnation further.
 func (ml *MemberList) AddWithGossip(id, address, gossipAddr string) {
 	ml.mu.Lock()
 	incarnation := uint64(0)

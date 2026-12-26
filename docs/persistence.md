@@ -144,7 +144,7 @@ While the node runs, an alive heartbeat rewrites meta with `last_alive = now` on
 
 ## Tombstone GC safety
 
-The current 1-hour `gcTTL` rests on an implicit assumption: that no node is down longer than the anti-entropy propagation window. Persistence breaks that assumption. Once data survives restart, a node can come back days later carrying a write that was tombstoned + GC'd elsewhere, and resurrect it.
+The original 1-hour `gcTTL` rested on an implicit assumption: that no node is down longer than the anti-entropy propagation window. Persistence breaks that assumption. Once data survives restart, a node can come back days later carrying a write that was tombstoned + GC'd elsewhere, and resurrect it.
 
 ### Mechanism: self-enforcing downtime gate
 
