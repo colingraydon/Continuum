@@ -71,8 +71,6 @@ func (h *Handler) GetNodes(w http.ResponseWriter, req *http.Request) {
 
 func (h *Handler) GetStats(w http.ResponseWriter, req *http.Request) {
 	s := h.aggregator.GetStats()
-	RecordVariance(s.Variance)
-	RecordHealthStats(s.HealthyNodes, s.SuspectNodes, s.DeadNodes)
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(s); err != nil {
 		http.Error(w, errFailedWrite, http.StatusInternalServerError)

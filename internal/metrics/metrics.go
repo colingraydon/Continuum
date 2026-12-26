@@ -1,0 +1,155 @@
+// Package metrics is the node's single Prometheus adapter. Every other
+// package reports through a small observer interface it declares itself (for
+// example api.Observer) or exposes plain stats functions, and only this
+// package imports client_golang. Collectors live on a registry the caller
+// owns, never the global default, so two nodes in one test process each get
+// their own series instead of sharing them or panicking on a duplicate
+// registration.
+package metrics
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/colingraydon/continuum/internal/ring"
+	"github.com/colingraydon/continuum/internal/sstable"
+)
+
+// Metrics owns a node's registry and its event-driven series. It implements
+// api.Observer.
+type Metrics struct {
+	reg            *prometheus.Registry
+	httpRequests   *prometheus.CounterVec
+	httpDuration   *prometheus.HistogramVec
+	ringKeyLookups prometheus.Counter
+}
+
+// New returns Metrics on a fresh registry that also carries the Go runtime
+// and process collectors, which the global default registry used to supply.
+func New() (*Metrics, error) {
+	reg := prometheus.NewRegistry()
+	m := &Metrics{
+		reg: reg,
+		httpRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "continuum_http_requests_total",
+			Help: "Total number of HTTP requests by method, path, and status code",
+		}, []string{"method", "path", "status"}),
+		httpDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "continuum_http_request_duration_seconds",
+			Help:    "HTTP request latency by method and path",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"method", "path"}),
+		ringKeyLookups: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_ring_key_lookups_total",
+			Help: "Total number of key lookups performed",
+		}),
+	}
+	for _, c := range []prometheus.Collector{
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		m.httpRequests, m.httpDuration, m.ringKeyLookups,
+	} {
+		if err := reg.Register(c); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// HTTPRequest records one served request. method and route must already be
+// bounded (see api's metricMethod and metricPath): they become labels.
+func (m *Metrics) HTTPRequest(method, route string, status int, elapsed time.Duration) {
+	m.httpRequests.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
+	m.httpDuration.WithLabelValues(method, route).Observe(elapsed.Seconds())
+}
+
+// KeyLookup records one coordinator replica-set lookup for a key read.
+func (m *Metrics) KeyLookup() { m.ringKeyLookups.Inc() }
+
+// RegisterCluster exposes ring size, membership health and key distribution,
+// read from stats at scrape time. Reading at scrape keeps them current: they
+// used to be set only inside GET /stats, so a node nobody polled reported
+// stale health.
+func (m *Metrics) RegisterCluster(stats func() ring.RingStats) error {
+	return m.reg.Register(&clusterCollector{stats: stats})
+}
+
+// RegisterBlockCache exposes the store's SSTable block cache counters, read
+// at scrape time. With no cache configured every series reads zero.
+func (m *Metrics) RegisterBlockCache(stats func() sstable.CacheStats) error {
+	for _, c := range blockCacheCollectors(stats) {
+		if err := m.reg.Register(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Handler serves the registry in the Prometheus text format.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
+}
+
+func blockCacheCollectors(stats func() sstable.CacheStats) []prometheus.Collector {
+	return []prometheus.Collector{
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "continuum_block_cache_hits_total",
+			Help: "Total SSTable block cache hits",
+		}, func() float64 { return float64(stats().Hits) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "continuum_block_cache_misses_total",
+			Help: "Total SSTable block cache misses",
+		}, func() float64 { return float64(stats().Misses) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "continuum_block_cache_bytes",
+			Help: "Bytes of decompressed blocks currently held by the block cache, including per-entry overhead",
+		}, func() float64 { return float64(stats().Bytes) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "continuum_block_cache_entries",
+			Help: "Number of blocks currently held by the block cache",
+		}, func() float64 { return float64(stats().Entries) }),
+	}
+}
+
+var (
+	descNodes    = prometheus.NewDesc("continuum_ring_node_count", "Current number of physical nodes in the ring", nil, nil)
+	descVNodes   = prometheus.NewDesc("continuum_ring_vnode_count", "Current number of virtual nodes in the ring", nil, nil)
+	descVariance = prometheus.NewDesc("continuum_ring_distribution_variance", "Current variance of key distribution across nodes", nil, nil)
+	descHealthy  = prometheus.NewDesc("continuum_ring_healthy_nodes", "Current number of healthy nodes in the ring", nil, nil)
+	descSuspect  = prometheus.NewDesc("continuum_ring_suspect_nodes", "Current number of suspect nodes in the ring", nil, nil)
+	descDead     = prometheus.NewDesc("continuum_ring_dead_nodes", "Current number of dead nodes in the ring", nil, nil)
+)
+
+// clusterCollector reads one stats snapshot per scrape and emits every ring
+// gauge from it, so the gauges are consistent with each other.
+type clusterCollector struct {
+	stats func() ring.RingStats
+}
+
+func (c *clusterCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{descNodes, descVNodes, descVariance, descHealthy, descSuspect, descDead} {
+		ch <- d
+	}
+}
+
+func (c *clusterCollector) Collect(ch chan<- prometheus.Metric) {
+	s := c.stats()
+	for _, g := range []struct {
+		d *prometheus.Desc
+		v float64
+	}{
+		{descNodes, float64(s.TotalNodes)},
+		{descVNodes, float64(s.TotalVNodes)},
+		{descVariance, s.Variance},
+		{descHealthy, float64(s.HealthyNodes)},
+		{descSuspect, float64(s.SuspectNodes)},
+		{descDead, float64(s.DeadNodes)},
+	} {
+		ch <- prometheus.MustNewConstMetric(g.d, prometheus.GaugeValue, g.v)
+	}
+}

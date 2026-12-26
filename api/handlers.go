@@ -72,6 +72,11 @@ type HandlerConfig struct {
 	// to callers that did not present a certificate the server verified.
 	// The server's TLS config must request client certificates.
 	RequirePeerCert bool
+	// Observer receives request and key-lookup events. Nil drops them.
+	Observer Observer
+	// MetricsHandler, when non-nil, is served at GET /metrics. The node
+	// passes internal/metrics' handler; nil leaves the route unregistered.
+	MetricsHandler http.Handler
 	// MaxBodyBytes caps the JSON body a client sends to the key endpoints, and
 	// the node, gossip and replicate endpoints. It is also the effective cap
 	// on a value's size. Zero means DefaultMaxBodyBytes.
@@ -145,6 +150,10 @@ type Handler struct {
 	// observed by this node's coordinator side.
 	ballotCounter atomic.Uint64
 
+	// observer and metricsHandler: see HandlerConfig.
+	observer       Observer
+	metricsHandler http.Handler
+
 	// scheme is "https" when node-to-node requests use TLS, else "http".
 	scheme string
 	// requirePeerCert gates the node-to-node routes; see requirePeer.
@@ -177,6 +186,8 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		acceptor:             paxos.NewAcceptor(),
 		scheme:               NodeScheme(cfg.TLS),
 		requirePeerCert:      cfg.RequirePeerCert,
+		observer:             observerOrNop(cfg.Observer),
+		metricsHandler:       cfg.MetricsHandler,
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
 		maxInternalBodyBytes: orDefault(cfg.MaxInternalBodyBytes, DefaultMaxInternalBodyBytes),
 	}

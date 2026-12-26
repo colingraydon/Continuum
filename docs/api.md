@@ -1,6 +1,6 @@
 # HTTP API (`api`)
 
-> Transport layer. Exposes all operations over HTTP, instruments via Prometheus, and wires internal packages together.
+> Transport layer. Exposes all operations over HTTP, reports instrumentation events to an injected `Observer`, and wires internal packages together.
 
 ## Overview
 
