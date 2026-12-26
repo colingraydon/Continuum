@@ -100,7 +100,7 @@ func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibli
 			v := store.VectorClockVersion{Clocks: sib.Clocks}
 			var err error
 			if sib.Deleted {
-				err = h.store.Delete(key, v)
+				err = h.store.DeleteWithAge(key, v, sib.TombTime())
 			} else {
 				err = h.store.Put(key, sib.Value, v)
 			}
@@ -192,14 +192,25 @@ func (h *Handler) GetSyncKeys(w http.ResponseWriter, req *http.Request) {
 		if !ok {
 			continue
 		}
-		sibs := make([]SyncSibling, len(entry.Siblings))
-		for i, sib := range entry.Siblings {
-			sibs[i] = SyncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
-		}
-		entries[key] = sibs
+		entries[key] = h.syncSiblings(key, entry)
 	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(SyncKeysResponse{Entries: entries}); err != nil {
 		http.Error(w, errFailedWrite, http.StatusInternalServerError)
 	}
+}
+
+// syncSiblings converts entry to its wire form. A lone tombstone also carries
+// the time it was first written (see SyncSibling.TombAt).
+func (h *Handler) syncSiblings(key string, entry store.Entry) []SyncSibling {
+	sibs := make([]SyncSibling, len(entry.Siblings))
+	for i, sib := range entry.Siblings {
+		sibs[i] = SyncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
+	}
+	if len(sibs) == 1 && sibs[0].Deleted {
+		if at, ok, err := h.store.TombstoneAge(key); err == nil && ok {
+			sibs[0].TombAt = at.UnixNano()
+		}
+	}
+	return sibs
 }

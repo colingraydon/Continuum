@@ -508,6 +508,34 @@ func TestPushSyncEntriesAppliesTombstone(t *testing.T) {
 	}
 }
 
+// TestPushSyncEntriesTombstoneAge: a pushed tombstone keeps the sender's
+// tomb_at, and one from an older node (no tomb_at) is aged from now.
+func TestPushSyncEntriesTombstoneAge(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	for _, tc := range []struct {
+		name  string
+		field string
+		want  func(time.Time) bool
+	}{
+		{"with tomb_at", fmt.Sprintf(`,"tomb_at":%d`, old.UnixNano()), func(got time.Time) bool { return got.Equal(old) }},
+		{"older peer", "", func(got time.Time) bool { return time.Since(got) < time.Minute }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t)
+			body := `{"entries":{"k":[{"deleted":true,"clocks":{"node1":1}` + tc.field + `}]}}`
+			w := httptest.NewRecorder()
+			h.PushSyncEntries(w, httptest.NewRequest(http.MethodPost, "/sync/push", bytes.NewBufferString(body)))
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("expected 204, got %d", w.Code)
+			}
+			got, ok, err := h.store.TombstoneAge("k")
+			if err != nil || !ok || !tc.want(got) {
+				t.Errorf("tombstone age %v ok=%v err=%v", got, ok, err)
+			}
+		})
+	}
+}
+
 func TestPushSyncEntriesMultipleKeys(t *testing.T) {
 	h := newTestHandler(t)
 	body := `{"entries":{

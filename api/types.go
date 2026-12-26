@@ -1,6 +1,10 @@
 package api
 
-import "github.com/colingraydon/continuum/internal/gossip"
+import (
+	"time"
+
+	"github.com/colingraydon/continuum/internal/gossip"
+)
 
 type AddNodeRequest struct {
 	ID      string `json:"id"`
@@ -71,6 +75,19 @@ type SyncSibling struct {
 	Value   string            `json:"value,omitempty"`
 	Deleted bool              `json:"deleted,omitempty"`
 	Clocks  map[string]uint64 `json:"clocks"`
+	// TombAt is a lone tombstone's original write time (Unix nanoseconds), so
+	// the receiver keeps the original GC window. Omitted otherwise, and by
+	// nodes that predate the field.
+	TombAt int64 `json:"tomb_at,omitempty"`
+}
+
+// TombTime decodes TombAt. An omitted field gives the zero time, which
+// store.DeleteWithAge treats as "now".
+func (s SyncSibling) TombTime() time.Time {
+	if s.TombAt == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, s.TombAt)
 }
 
 type SyncKeysResponse struct {
