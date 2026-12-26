@@ -41,6 +41,10 @@ type clusterConfig struct {
 	// dcReplication becomes REPLICATION_FACTOR_BY_DC on every node. When set
 	// it replaces replicationFactor with its sum, as main.go does.
 	dcReplication map[string]int
+	// unsetQuorums leaves WRITE_QUORUM and READ_QUORUM out of the node env,
+	// so the process picks its own default (local_quorum on a multi-DC node)
+	// instead of the numeric quorums above.
+	unsetQuorums bool
 }
 
 // dcOf returns the configured data center for the node at index i.
@@ -195,13 +199,17 @@ func (c *cluster) start(n *node) {
 		// at test cadence.
 		"REPLICAS=8",
 		fmt.Sprintf("REPLICATION_FACTOR=%d", c.cfg.replicationFactor),
-		fmt.Sprintf("WRITE_QUORUM=%d", c.cfg.writeQuorum),
-		fmt.Sprintf("READ_QUORUM=%d", c.cfg.readQuorum),
 		fmt.Sprintf("REPLICA_TIMEOUT_MS=%d", c.cfg.replicaTimeoutMS),
 		fmt.Sprintf("SYNC_INTERVAL_MS=%d", c.cfg.syncIntervalMS),
 		fmt.Sprintf("HINT_DELIVERY_INTERVAL_MS=%d", c.cfg.hintDeliveryMS),
 		fmt.Sprintf("MEMTABLE_MAX_BYTES=%d", c.cfg.memtableMaxBytes),
 	)
+	if !c.cfg.unsetQuorums {
+		env = append(env,
+			fmt.Sprintf("WRITE_QUORUM=%d", c.cfg.writeQuorum),
+			fmt.Sprintf("READ_QUORUM=%d", c.cfg.readQuorum),
+		)
+	}
 	// Multi-DC runs label the node and install the per-DC replica table, the
 	// same two variables an operator sets; single-DC runs leave both unset so
 	// the process takes the cluster-wide path unchanged.

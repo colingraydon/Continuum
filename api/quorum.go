@@ -53,17 +53,29 @@ type quorumSpec struct {
 }
 
 // requestedQuorum resolves the quorum for one request: the ?consistency= level
-// mapped against the replication factor (one=1, quorum=RF/2+1, all=RF), or
-// dflt when the param is absent. LOCAL_ levels size against the coordinator's
-// own DC target instead of the cluster-wide RF. An unrecognized or unusable
-// level is an error; callers must reject the request with 400 before touching
-// the store. "all" means all current replicas — like the configured W/R it is
-// later clamped to the available replica set, so it tracks membership rather
-// than acting as a hard durability floor.
+// mapped against the replication factor (one=1, quorum=RF/2+1, all=RF). When
+// the param is absent, the process default applies: the configured default
+// level if there is one (see HandlerConfig.DefaultConsistency), else dflt. LOCAL_
+// levels size against the coordinator's own DC target instead of the
+// cluster-wide RF. An unrecognized or unusable level is an error; callers must
+// reject the request with 400 before touching the store. "all" means all
+// current replicas — like the configured W/R it is later clamped to the
+// available replica set, so it tracks membership rather than acting as a hard
+// durability floor.
 func (h *Handler) requestedQuorum(req *http.Request, dflt int) (quorumSpec, error) {
-	switch level := req.URL.Query().Get(consistencyParam); level {
-	case "":
-		return quorumSpec{size: dflt}, nil
+	level := req.URL.Query().Get(consistencyParam)
+	if level == "" {
+		if h.defaultConsistency == "" {
+			return quorumSpec{size: dflt}, nil
+		}
+		level = h.defaultConsistency
+	}
+	return h.levelQuorum(level)
+}
+
+// levelQuorum maps one named consistency level to its quorum.
+func (h *Handler) levelQuorum(level string) (quorumSpec, error) {
+	switch level {
 	case consistencyOne:
 		return quorumSpec{size: 1}, nil
 	case consistencyQuorum:
@@ -84,6 +96,30 @@ func (h *Handler) requestedQuorum(req *http.Request, dflt int) (quorumSpec, erro
 	default:
 		return quorumSpec{}, fmt.Errorf(
 			"unknown consistency level %q (want one, quorum, all, local_one, or local_quorum; serial is GET-only)", level)
+	}
+}
+
+// MultiDCDefaultConsistency is the default level for key requests that name
+// none, on a node with per-DC replica targets and no explicit WRITE_QUORUM or
+// READ_QUORUM. A cluster-wide majority of the summed RF needs acks from more
+// than one DC (4 of 6 for us-east:3,eu-west:3), so it would put a WAN round
+// trip on every default request and fail them all while one DC is down.
+const MultiDCDefaultConsistency = consistencyLocalQuorum
+
+// ValidateDefaultConsistency reports whether level can be the process-wide
+// default for key requests. serial is refused because it is GET-only, and the
+// LOCAL_ levels need per-DC replica targets (multiDC) to size against.
+func ValidateDefaultConsistency(level string, multiDC bool) error {
+	switch level {
+	case consistencyOne, consistencyQuorum, consistencyAll:
+		return nil
+	case consistencyLocalOne, consistencyLocalQuorum:
+		if !multiDC {
+			return errors.New(errNoLocalDC)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown consistency level %q (want one, quorum, all, local_one, or local_quorum)", level)
 	}
 }
 
