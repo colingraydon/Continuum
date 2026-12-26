@@ -354,27 +354,19 @@ func isRemoteDC(selfDC, nodeDC string) bool {
 	return selfDC != "" && nodeDC != "" && selfDC != nodeDC
 }
 
-// ResyncWithNode drives an immediate anti-entropy pass with one node across
-// every vnode this node is primary for that the target also replicates.
+// ResyncWithNode runs an immediate anti-entropy pass with one node, over every
+// vnode in this node's replica set that the target also replicates. It is for
+// a known loss (the target's buffered hints were dropped), which the
+// round-robin loop would only reach after len(order) rounds: 75 minutes at 150
+// vnodes and the 30s default, longer across the WAN.
 //
-// The round-robin loop repairs the same divergence eventually, but "eventually"
-// is len(order) rounds — 75 minutes at 150 vnodes and the 30s default, and
-// longer again for a remote DC now that the WAN runs on a slower cadence. That
-// is the right cost for background drift and the wrong one for a known,
-// bounded loss: when a target's buffered hints are dropped, the writes they
-// carried are gone from every fast path and only this pass will restore them
-// promptly.
+// It walks the whole replica set, not just the primary ranges the background
+// round drives, because the coordinator that dropped the hints is primary for
+// only some of the keys it accepted. Pushing from a non-primary is safe:
+// syncWithReplica reconciles by vector clock, so a redundant push is a no-op.
 //
-// Unlike the background round this walks the node's **entire replica set**,
-// not the primary subset it normally drives sync for. The loss is known at the
-// coordinator that buffered the hints, and a coordinator is primary for only a
-// fraction of the keys it accepts - restricting the pass to its primary ranges
-// would leave most of the dropped writes unrepaired. Pushing from a non-primary
-// is safe here for the same reason the background sync is: syncWithReplica
-// reconciles by vector clock, so a redundant push is idempotent.
-//
-// Runs synchronously and is not cheap - it is one Merkle root comparison per
-// shared vnode. Callers drive it from a background goroutine.
+// It runs synchronously, one Merkle root comparison per shared vnode, so
+// callers run it in a background goroutine.
 func (m *Manager) ResyncWithNode(nodeID, address string) {
 	m.maybeRebuild()
 

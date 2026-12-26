@@ -76,7 +76,7 @@ type simConfig struct {
 	// REPLICATION_FACTOR_BY_DC overrides REPLICATION_FACTOR in main.go.
 	dcReplication map[string]int
 	// crossDCSyncEvery paces cross-DC anti-entropy, as CROSS_DC_SYNC_EVERY
-	// does in main.go. Defaults to 1 (every round) so scenarios that are not
+	// does in cmd/continuum. Defaults to 1 (every round) so scenarios that are not
 	// about the cadence converge at the harness's compressed timings.
 	crossDCSyncEvery int
 	// hintCap is the per-node hint buffer cap. Defaults to hintCapPerNode; a
@@ -188,7 +188,7 @@ func (c *simCluster) wireStoreCallbacks(id string, s *store.Store, ae *antientro
 }
 
 // startNode builds and starts a node with the given identity, mirroring the
-// production wiring in cmd/continuum/main.go.
+// production wiring in cmd/continuum (main.go and node.go).
 func (c *simCluster) startNode(id, dc string) *simNode {
 	n := &simNode{
 		id:         id,

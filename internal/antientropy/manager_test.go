@@ -454,8 +454,8 @@ func TestRunGC_WALErrorIsLogged(t *testing.T) {
 
 // TestAETreeUpdatedViaOnUpdateCallback verifies that a store write arriving AFTER
 // the anti-entropy manager is initialized is reflected in the Merkle trees via the
-// OnUpdate callback (not the initial rebuild). This tests the wiring that main.go
-// establishes with s.SetOnUpdate(ae.Update): a post-init write must be visible to
+// OnUpdate callback (not the initial rebuild). This tests the wiring that
+// startAntiEntropy (cmd/continuum/node.go) sets up with s.SetOnUpdate(ae.Update): a post-init write must be visible to
 // subsequent sync rounds so it propagates to replicas.
 func TestAETreeUpdatedViaOnUpdateCallback(t *testing.T) {
 	r1, s1, _ := newSyncNode(t, "node1")
@@ -467,8 +467,8 @@ func TestAETreeUpdatedViaOnUpdateCallback(t *testing.T) {
 	r2.AddNode("node1", "127.0.0.1:0")
 	r2.AddNode("node2", addr2)
 
-	// Create the manager on an empty store, then wire OnUpdate — this mirrors
-	// the sequence in main.go: ae := New(...); s.SetOnUpdate(ae.Update).
+	// Create the manager on an empty store, then wire OnUpdate, in the same
+	// order as startAntiEntropy: create the manager, then s.SetOnUpdate(ae.Update).
 	// Any data written before this point would be picked up by rebuild(); data
 	// written after must flow through the OnUpdate callback.
 	mgr := New(r1, s1, "node1", 2, time.Second)
