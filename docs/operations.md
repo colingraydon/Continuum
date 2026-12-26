@@ -149,6 +149,8 @@ Each node exposes its metrics at `GET /metrics` on its HTTP port. They live on a
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip |
+| `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
+| `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
 | `continuum_block_cache_hits_total` | Counter | SSTable block cache hits |
 | `continuum_block_cache_misses_total` | Counter | SSTable block cache misses |
 | `continuum_block_cache_bytes` | Gauge | Decompressed block bytes held by the block cache, including per-entry overhead |

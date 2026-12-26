@@ -552,6 +552,9 @@ func main() {
 	n.store, n.persist = mustRecoverStore(cfg, n.metrics)
 	r := newRing(cfg)
 	n.hints = openHintStore(cfg.dataDir)
+	if err := n.metrics.RegisterHints(n.hints.Pending, n.hints.Lost); err != nil {
+		log.Fatalf("metrics: hints: %v", err)
+	}
 
 	var hptr atomic.Pointer[api.Handler]
 	n.members = newMemberList(cfg, r, &hptr)
