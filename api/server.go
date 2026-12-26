@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -40,7 +41,7 @@ func newMux(h *Handler) http.Handler {
 	if h.metricsHandler != nil {
 		mux.Handle("GET /metrics", h.metricsHandler)
 	}
-	return metricsMiddleware(h.observer, h.requirePeer(mux))
+	return metricsMiddleware(h.observer, apitoken.Require(h.apiTokens, h.requirePeer(mux)))
 }
 
 // isPeerRequest reports whether req is node-to-node traffic: a replica

@@ -22,6 +22,7 @@
 | `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
 | `CROSS_DC_REPLICA_TIMEOUT_MS` | `2000` | Timeout for a replica hop to another DC. Defaults to `REPLICA_TIMEOUT_MS` when unset. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
+| `API_TOKEN` | (none) | Shared secret, at least 32 bytes. When set, every HTTP request except `GET /health` and `GET /metrics` needs `Authorization: Bearer <token>`, and nodes send it on their own node-to-node requests. Comma-separate two tokens to rotate (send the first, accept any). Use it with TLS. See [Security](security.md#api-token) |
 | `TOMBSTONE_GC_TTL_MS` | `86400000` (24 h) | Tombstone GC window (`GCTTL`). Anti-entropy and compaction purge tombstones older than this, and the downtime gate uses it. It must be the same on every node. Minimum 1 h |
 | `HINT_TTL_MS` | `3600000` (1 h) | How long an undelivered hint is kept. It must be shorter than `TOMBSTONE_GC_TTL_MS`, or startup fails: a hint delivered after its key's tombstone was purged would bring the deleted value back |
 | `HINT_CAP_PER_NODE` | `10000` | Buffered hints per target node. Past the cap the oldest are evicted and left to anti-entropy |

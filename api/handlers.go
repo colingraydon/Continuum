@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/paxos"
@@ -72,6 +73,11 @@ type HandlerConfig struct {
 	// to callers that did not present a certificate the server verified.
 	// The server's TLS config must request client certificates.
 	RequirePeerCert bool
+	// APITokens, when non-empty, require "Authorization: Bearer <token>" on
+	// every route except GET /health and GET /metrics, and are attached to
+	// this node's own node-to-node requests (see internal/apitoken). Every
+	// node must hold the same tokens. Empty leaves the API open.
+	APITokens apitoken.Tokens
 	// Observer receives request and key-lookup events. Nil drops them.
 	Observer Observer
 	// MetricsHandler, when non-nil, is served at GET /metrics. The node
@@ -150,6 +156,8 @@ type Handler struct {
 	// observed by this node's coordinator side.
 	ballotCounter atomic.Uint64
 
+	// apiTokens gate the routes; see HandlerConfig.APITokens.
+	apiTokens apitoken.Tokens
 	// observer and metricsHandler: see HandlerConfig.
 	observer       Observer
 	metricsHandler http.Handler
@@ -186,6 +194,7 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		acceptor:             paxos.NewAcceptor(),
 		scheme:               NodeScheme(cfg.TLS),
 		requirePeerCert:      cfg.RequirePeerCert,
+		apiTokens:            cfg.APITokens,
 		observer:             observerOrNop(cfg.Observer),
 		metricsHandler:       cfg.MetricsHandler,
 		maxBodyBytes:         orDefault(cfg.MaxBodyBytes, DefaultMaxBodyBytes),
@@ -239,6 +248,12 @@ func NodeScheme(tlsCfg *tls.Config) string {
 // injected transport (the simulation's in-memory network) wins; otherwise a
 // TLS configuration gets its own clone of the default transport.
 func nodeTransport(cfg HandlerConfig) http.RoundTripper {
+	return apitoken.Transport(cfg.APITokens, baseTransport(cfg))
+}
+
+// baseTransport is the node-to-node transport before the API token is added:
+// the injected one, a TLS clone of the default, or nil for the default.
+func baseTransport(cfg HandlerConfig) http.RoundTripper {
 	if cfg.Transport != nil || cfg.TLS == nil {
 		return cfg.Transport
 	}

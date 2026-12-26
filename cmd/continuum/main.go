@@ -18,6 +18,7 @@ import (
 
 	"github.com/colingraydon/continuum/api"
 	"github.com/colingraydon/continuum/internal/antientropy"
+	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -60,6 +61,8 @@ type config struct {
 	blockCacheBytes      int64
 	maxBodyBytes         int64
 	maxInternalBodyBytes int64
+	// apiTokens gate the HTTP API (API_TOKEN); nil leaves it open.
+	apiTokens apitoken.Tokens
 	// gcTTL is the tombstone GC window, also used by compaction and the
 	// downtime gate. It must match on every node.
 	gcTTL time.Duration
@@ -222,6 +225,13 @@ func loadConfig() config {
 	if err != nil {
 		log.Fatalf("GOSSIP_KEY: %v", err)
 	}
+	apiTokens, err := apitoken.Parse(getEnvString("API_TOKEN", ""))
+	if err != nil {
+		log.Fatalf("API_TOKEN: %v", err)
+	}
+	if len(apiTokens) > 0 && tlsFiles.Cert == "" {
+		log.Print("WARNING: API_TOKEN is set without TLS, so the token crosses the network in plaintext")
+	}
 
 	// Per-DC targets replace the cluster-wide factor rather than sitting beside
 	// it, so quorum math keeps working off a single total.
@@ -293,6 +303,7 @@ func loadConfig() config {
 		maxInternalBodyBytes:  int64(getEnvPositiveInt("MAX_INTERNAL_BODY_BYTES", int(api.DefaultMaxInternalBodyBytes))),
 		tls:                   tlsFiles,
 		gossipKeys:            gossipKeys,
+		apiTokens:             apiTokens,
 		gcTTL:                 gcTTL,
 		hintTTL:               hintTTL,
 		hintCapPerNode:        getEnvPositiveInt("HINT_CAP_PER_NODE", defaultHintCapPerNode),

@@ -194,6 +194,7 @@ func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.St
 	ae.SetSyncInterval(cfg.syncInterval)
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
+	ae.SetAPITokens(cfg.apiTokens)
 	ae.SetGCTTL(cfg.gcTTL)
 	ae.SetObserver(obs)
 	s.SetOnUpdate(ae.Update)
@@ -219,6 +220,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		MaxInternalBodyBytes:  cfg.maxInternalBodyBytes,
 		TLS:                   clientTLS,
 		RequirePeerCert:       cfg.tls.RequirePeer,
+		APITokens:             cfg.apiTokens,
 		Observer:              n.metrics,
 		MetricsHandler:        n.metrics.Handler(),
 	}, n.hints)

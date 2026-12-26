@@ -17,8 +17,9 @@ inject traffic. Concretely:
   certificates](#peer-certificates) are required. Without that, any host that
   can reach a node's HTTP port can register itself into the ring
   (`POST /nodes`), or write to any key as a replica sub-write.
-- The client API is unauthenticated. There are no users, tokens, roles, or
-  per-key access control.
+- The client API is unauthenticated unless [`API_TOKEN`](#api-token) is set.
+  Even then there is one shared token, not users, roles, or per-key access
+  control.
 - Gossip is unauthenticated UDP unless [`GOSSIP_KEY`](#gossip-authentication)
   is set. Without it, a peer that can reach the gossip port can assert
   membership state, including marking other nodes dead.
@@ -96,6 +97,27 @@ change what a datagram says.
   covered by the key. With [peer certificates](#peer-certificates) required,
   that route needs a cluster certificate instead.
 
+## API token
+
+Set `API_TOKEN` to a secret shared by every node, at least 32 bytes long.
+Every HTTP request then needs `Authorization: Bearer <token>`, or the node
+answers 401. Two routes stay open so probes keep working: `GET /health` and
+`GET /metrics`.
+
+- The check covers node-to-node routes too, and each node sends the token on
+  its own replica writes, reads, paxos phases, migration and anti-entropy
+  sync. So a client cannot skip the check by posing as a replica with
+  `X-Proxied-From`, and without peer certificates the token is also what
+  keeps an outsider from registering into the ring with `POST /nodes`.
+- Every node must hold the same token. A node whose token its peers don't
+  accept gets 401 on every replica hop, so writes that need those peers fail.
+- To rotate, list both tokens, comma-separated. A node sends the first and
+  accepts any of them. Roll out `new,old`, then `new`.
+- The token travels in a header. Without [TLS](#transport-security) anyone on
+  the network path can read it, and the node logs a warning at startup.
+- It is one cluster-wide secret. Anyone who holds it can read and write every
+  key and change membership. It is not per-client identity.
+
 ## Not in scope today
 
 Each of these is a real gap. They are listed so that the boundary is explicit
@@ -104,11 +126,11 @@ rather than implied:
 - Per-node identity. With peer certificates required, any member's
   certificate is accepted for any node-to-node request. Nothing binds a
   certificate to the node ID it acts as.
-- Client authentication and authorization. There are no identities and no
-  per-key ACLs.
-- Cluster join authorization without TLS. Unless peer certificates are
-  required, `POST /nodes` accepts any caller, so ring membership is only as
-  safe as the network.
+- Per-client identity and authorization. [`API_TOKEN`](#api-token) is one
+  shared secret: there are no per-client credentials, roles, or per-key ACLs.
+- Cluster join authorization without TLS or a token. Unless peer certificates
+  are required or `API_TOKEN` is set, `POST /nodes` accepts any caller, so
+  ring membership is only as safe as the network.
 - Gossip confidentiality and per-node gossip identity. `GOSSIP_KEY` proves a
   datagram came from some key holder, but it does not encrypt the datagram or
   show which node sent it.
