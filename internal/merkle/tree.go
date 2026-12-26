@@ -21,23 +21,7 @@ func newBucket() bucket {
 
 // hash returns a deterministic aggregate hash of all entries in the bucket.
 func (b *bucket) hash() uint32 {
-	if len(b.entries) == 0 {
-		return 0
-	}
-	keys := make([]string, 0, len(b.entries))
-	for k := range b.entries {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	h := murmur3.New32()
-	var buf [4]byte
-	for _, k := range keys {
-		h.Write([]byte(k))
-		binary.BigEndian.PutUint32(buf[:], b.entries[k])
-		h.Write(buf[:])
-	}
-	return h.Sum32()
+	return ComputeBucketHash(b.entries)
 }
 
 // Tree is a Merkle tree over a set of key/value-hash pairs, partitioned into
@@ -145,6 +129,10 @@ func BucketIndex(key string) int {
 // ComputeBucketHash computes the aggregate hash for a set of (key, entryHash)
 // pairs using the same algorithm as the tree's internal bucket. Exported so
 // the sync endpoint can compute bucket hashes on-the-fly from the store.
+//
+// Each entry is hashed as uvarint(len(key)) || key || big-endian entryHash, in
+// key order. The length prefix keeps the encoding unambiguous: without it,
+// {"x": 0x41424344, "y": 7} and {"xABCDy": 7} hashed the same bytes.
 func ComputeBucketHash(entries map[string]uint32) uint32 {
 	if len(entries) == 0 {
 		return 0
@@ -155,11 +143,13 @@ func ComputeBucketHash(entries map[string]uint32) uint32 {
 	}
 	sort.Strings(keys)
 	h := murmur3.New32()
-	var buf [4]byte
+	var buf [binary.MaxVarintLen64 + 4]byte
 	for _, k := range keys {
+		n := binary.PutUvarint(buf[:], uint64(len(k)))
+		h.Write(buf[:n])
 		h.Write([]byte(k))
-		binary.BigEndian.PutUint32(buf[:], entries[k])
-		h.Write(buf[:])
+		binary.BigEndian.PutUint32(buf[:4], entries[k])
+		h.Write(buf[:4])
 	}
 	return h.Sum32()
 }
