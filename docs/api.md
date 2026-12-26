@@ -268,7 +268,7 @@ Content-Type: application/json
 
 {"entries": {"user:123": [{"value": "alice", "clocks": {"node1": 1}}]}}
 ```
-Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path.
+Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path. An entry with an empty key is skipped and logged, and the rest of the batch still applies.
 
 ### Hinted Handoff
 

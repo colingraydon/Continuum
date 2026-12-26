@@ -10,7 +10,6 @@ import (
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 // Bootstrap pulls all key ranges for which this node is the primary replica
@@ -55,22 +54,10 @@ func (h *Handler) pullRanges(ranges []ring.VnodeRange) {
 }
 
 // applyEntries merges a map of key→siblings into the local store using the
-// standard vector clock path. Used during bootstrap bucket pulls.
+// standard vector clock path, skipping empty keys (see applyPeerEntries).
+// Used during bootstrap bucket pulls.
 func (h *Handler) applyEntries(entries map[string][]SyncSibling) {
-	for key, sibs := range entries {
-		for _, sib := range sibs {
-			v := store.VectorClockVersion{Clocks: sib.Clocks}
-			var err error
-			if sib.Deleted {
-				err = h.store.Delete(key, v)
-			} else {
-				err = h.store.Put(key, sib.Value, v)
-			}
-			if err != nil {
-				log.Printf("migration: apply %s: %v", key, err)
-			}
-		}
-	}
+	h.applyPeerEntries("migration", entries)
 }
 
 // pullVnodeRange fetches all keys in the vnode range ending at vnodeHash from

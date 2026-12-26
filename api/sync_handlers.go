@@ -81,7 +81,21 @@ func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 	if !decodeBody(w, req, h.maxInternalBodyBytes, &body) {
 		return
 	}
-	for key, sibs := range body.Entries {
+	h.applyPeerEntries("sync push", body.Entries)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// applyPeerEntries merges peer-supplied sibling sets into the local store
+// through the normal vector clock path. source labels the log lines. An entry
+// with an empty key is skipped and logged rather than failing the batch: the
+// client API never accepts "", so only a bad peer sends one, and stored it
+// would make every later flush fail (the sstable writer rejects empty keys).
+func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibling) {
+	for key, sibs := range entries {
+		if key == "" {
+			log.Printf("%s: skipping %d entries with an empty key", source, len(sibs))
+			continue
+		}
 		for _, sib := range sibs {
 			v := store.VectorClockVersion{Clocks: sib.Clocks}
 			var err error
@@ -91,11 +105,10 @@ func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 				err = h.store.Put(key, sib.Value, v)
 			}
 			if err != nil {
-				log.Printf("sync push apply %s: %v", key, err)
+				log.Printf("%s: apply %s: %v", source, key, err)
 			}
 		}
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetSyncState returns the root hash and per-bucket hashes for the requested
