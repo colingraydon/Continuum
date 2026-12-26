@@ -51,6 +51,8 @@ Eligible entries are purged from the store and removed from the primary's Merkle
 
 The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-second interval × 2,880 ≈ 24 hours) for tombstones to propagate to all live replicas before GC runs.
 
+When anti-entropy copies a tombstone, it sends the time the tombstone was written (`tomb_at` on the sync payload), and the receiver keeps that time instead of starting a new window. Without it, a replica that had already purged the tombstone could pull it back from a slower peer with a fresh 24 hours, then hand it back after that peer purged, so the two would pass it around forever. A node that predates the field omits it, and the receiver then uses its own clock, as before. After a crash, a tombstone replayed from the WAL uses the local apply time again. That only delays its GC.
+
 > **Failure Mode - Tombstone Resurrection**
 >
 > If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node that was down longer than `GCTTL` (less a margin of `GCTTL`/24, one hour at the default) discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.

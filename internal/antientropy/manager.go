@@ -528,14 +528,34 @@ func (m *Manager) snapshotBucketEntries(localKeys []string) map[string][]syncSib
 			continue
 		}
 		if ok {
-			sibs := make([]syncSibling, len(entry.Siblings))
-			for j, sib := range entry.Siblings {
-				sibs[j] = syncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
-			}
-			snap[key] = sibs
+			snap[key] = m.syncSiblings(key, entry)
 		}
 	}
 	return snap
+}
+
+// syncSiblings converts entry to its wire form. A lone tombstone also carries
+// the time it was first written, so the receiver keeps the original GC window.
+func (m *Manager) syncSiblings(key string, entry store.Entry) []syncSibling {
+	sibs := make([]syncSibling, len(entry.Siblings))
+	for j, sib := range entry.Siblings {
+		sibs[j] = syncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
+	}
+	if len(sibs) == 1 && sibs[0].Deleted {
+		if at, ok, err := m.s.TombstoneAge(key); err == nil && ok {
+			sibs[0].TombAt = at.UnixNano()
+		}
+	}
+	return sibs
+}
+
+// tombTime decodes a wire tombstone time; 0 (field omitted, as older nodes
+// do) is the zero time, which DeleteWithAge treats as "now".
+func tombTime(nanos int64) time.Time {
+	if nanos == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, nanos)
 }
 
 // applyBucketEntries merges a set of key→siblings from a replica into the
@@ -548,7 +568,7 @@ func (m *Manager) applyBucketEntries(entries map[string][]syncSibling) {
 			v := store.VectorClockVersion{Clocks: sib.Clocks}
 			var err error
 			if sib.Deleted {
-				err = m.s.Delete(key, v)
+				err = m.s.DeleteWithAge(key, v, tombTime(sib.TombAt))
 			} else {
 				err = m.s.Put(key, sib.Value, v)
 			}
@@ -643,6 +663,9 @@ type syncSibling struct {
 	Value   string            `json:"value,omitempty"`
 	Deleted bool              `json:"deleted,omitempty"`
 	Clocks  map[string]uint64 `json:"clocks"`
+	// TombAt is a lone tombstone's original write time (Unix nanoseconds).
+	// Omitted otherwise, and by nodes that predate the field.
+	TombAt int64 `json:"tomb_at,omitempty"`
 }
 
 type syncKeysResponse struct {

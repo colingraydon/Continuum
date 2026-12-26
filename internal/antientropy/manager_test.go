@@ -317,6 +317,48 @@ func TestAntiEntropyRepairsTombstone(t *testing.T) {
 	}
 }
 
+// TestSyncedTombstoneKeepsOriginalAge: a replica that purged a tombstone and
+// gets it back from a peer that has not purged yet must keep the original
+// tombstone time, not start a fresh GC window. Otherwise two replicas hand the
+// tombstone back and forth forever. Covers both directions: the primary
+// pulling it (GET /sync/keys) and pushing it (POST /sync/push).
+func TestSyncedTombstoneKeepsOriginalAge(t *testing.T) {
+	for _, pull := range []bool{true, false} {
+		t.Run(map[bool]string{true: "pull", false: "push"}[pull], func(t *testing.T) {
+			r1, s1, _ := newSyncNode(t, "node1")
+			r2, s2, srv2 := newSyncNode(t, "node2")
+			addr2 := aeServerAddr(srv2)
+			for _, r := range []*ring.Ring{r1, r2} {
+				r.AddNode("node1", "127.0.0.1:0")
+				r.AddNode("node2", addr2)
+			}
+			key := firstPrimaryKey(r1, "node1")
+			mgr := New(r1, s1, "node1", 2, time.Second)
+			s1.SetOnUpdate(mgr.Update)
+			s1.SetOnEvict(mgr.RemoveFromTrees)
+
+			// holder still has the tombstone, aged past GCTTL on the purger.
+			holder, purger := s2, s1
+			if !pull {
+				holder, purger = s1, s2
+			}
+			original := time.Now().Add(-GCTTL - time.Hour)
+			_ = holder.Delete(key, store.VectorClockVersion{Clocks: map[string]uint64{"node1": 2}})
+			holder.SetTombstoneAge(key, original)
+
+			syncAll(t, mgr)
+
+			got, ok, err := purger.TombstoneAge(key)
+			if err != nil || !ok {
+				t.Fatalf("tombstone not synced: ok=%v err=%v", ok, err)
+			}
+			if !got.Equal(original) {
+				t.Errorf("synced tombstone age = %v, want original %v: GC window restarted", got, original)
+			}
+		})
+	}
+}
+
 func TestUnion(t *testing.T) {
 	tests := []struct {
 		name string
