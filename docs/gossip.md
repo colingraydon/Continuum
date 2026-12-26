@@ -55,6 +55,7 @@ The `MemberList` is also the source of the health filter installed on the ring. 
 - If no heartbeat update arrives within 5 seconds, a node transitions to suspect
 - If a node remains suspect for another 5 seconds, it transitions to dead. It is removed from the ring and stops receiving coordinator-role traffic
 - Recovery is automatic. A dead or suspect node that gossips again supersedes its stale entry once its `(incarnation, heartbeat)` outranks it. A crash-restarted node whose heartbeat reset to zero relies on its incarnation for this (see [Incarnation Numbers](#incarnation-numbers))
+- A node that shuts down gracefully skips the ladder. It marks itself dead, bumps its heartbeat so the dead entry outranks the one peers already hold, and sends it to every alive peer. From then on it does not refute its own dead entry
 
 > **Failure Mode: Network Partition**
 >
