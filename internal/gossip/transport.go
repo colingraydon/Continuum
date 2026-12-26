@@ -149,23 +149,26 @@ func (t *Transport) Send(address string, msg *GossipMessage) error {
 		return fmt.Errorf("failed to resolve peer address: %w", err)
 	}
 
-	conn, err := net.DialUDP("udp", nil, addr)
-	if err != nil {
-		return fmt.Errorf("failed to dial peer: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	if err := conn.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	// Send from the listening socket rather than dialing a socket per message.
+	// The receiver ignores a datagram's source address, so nothing depends on
+	// it, and a dialed socket takes a fresh ephemeral port each time: under
+	// steady gossip that is a stream of short-lived ports, any of which can
+	// land on a port another process is about to bind. The deadline is shared
+	// by concurrent senders, but each one only pushes it later, never earlier.
+	if err := t.conn.SetWriteDeadline(time.Now().Add(sendTimeout)); err != nil {
 		return fmt.Errorf("failed to set write deadline: %w", err)
 	}
-
 	for _, p := range packets {
-		if _, err := conn.Write(p); err != nil {
+		if _, err := t.conn.WriteToUDP(p, addr); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// sendTimeout bounds one Send's writes. A UDP write blocks only while the
+// socket's send buffer is full.
+const sendTimeout = 2 * time.Second
 
 // wireMessage is GossipMessage with its members already encoded, so packets
 // can be sized without re-encoding the list for every candidate split. Its

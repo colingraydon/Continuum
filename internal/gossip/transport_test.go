@@ -310,3 +310,34 @@ func TestSendRejectsUnsendableMember(t *testing.T) {
 		})
 	}
 }
+
+func TestSend_UsesListeningSocket(t *testing.T) {
+	// Arrange: a raw receiver, so the test can see each datagram's source.
+	// A socket dialed per Send would show a fresh ephemeral port here; the
+	// fault harness's port-collision flake came from that stream of ports.
+	recv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = recv.Close() })
+	sender := newTestTransport(t)
+	wantPort := sender.conn.LocalAddr().(*net.UDPAddr).Port
+
+	for i := 0; i < 3; i++ {
+		// Act
+		if err := sender.Send(recv.LocalAddr().String(), &GossipMessage{Type: MessagePushPull, From: "a"}); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+
+		// Assert
+		_ = recv.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, maxUDPPacketSize)
+		_, src, err := recv.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+		if src.Port != wantPort {
+			t.Errorf("send %d came from port %d, want the listening port %d", i, src.Port, wantPort)
+		}
+	}
+}
