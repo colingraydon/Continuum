@@ -44,8 +44,8 @@ On `SIGINT` or `SIGTERM`, the coordinator calls `DeliverPendingHints` (the same 
 
 | Parameter | Value | Rationale |
 | --------- | ----- | --------- |
-| Per-node cap | 10,000 hints | Bounds memory; excess hints are evicted oldest-first |
-| Hint TTL | 1 hour | Anti-entropy repairs anything missed within 2 sync cycles |
+| Per-node cap | 10,000 hints (`HINT_CAP_PER_NODE`) | Bounds memory; excess hints are evicted oldest-first |
+| Hint TTL | 1 hour (`HINT_TTL_MS`) | Anti-entropy repairs anything missed within 2 sync cycles. Must be shorter than the tombstone GC window, so a hint can never outlive its key's tombstone |
 | Expiry check | Every 5 minutes | Runs in a background goroutine alongside the main server loop |
 
 With `DATA_DIR` set, the hint store is backed by its own append-only log. The log is layered on the shared segmented WAL, which gives it CRC framing, torn-tail recovery and group commit. Every stored hint is logged before it is buffered. Drains and evictions append REMOVE records, and the log is periodically compacted to one STORE record per live hint. On restart the log is replayed to rebuild the buffer, and hints already older than the TTL are dropped. Without `DATA_DIR`, the store is memory-only and hints are lost on restart. Repair then falls back to anti-entropy, which is the same guarantee that existed before hinted handoff was added.

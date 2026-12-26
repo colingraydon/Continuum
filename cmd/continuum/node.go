@@ -67,7 +67,7 @@ func warnIfMemoryOnly(dataDir string) {
 // one) and registers its block-cache metrics. A recovery failure is fatal.
 func mustRecoverStore(cfg config, m *metrics.Metrics) (*store.Store, *persistence) {
 	warnIfMemoryOnly(cfg.dataDir)
-	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, antientropy.GCTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
+	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, cfg.gcTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
 	if err != nil {
 		log.Fatalf("persist: recover failed: %v", err)
 	}
@@ -195,6 +195,7 @@ func startAntiEntropy(ctx context.Context, cfg config, r *ring.Ring, s *store.St
 	ae.SetSelfDC(cfg.selfDC)
 	ae.SetCrossDCSyncEvery(cfg.crossDCSyncEvery)
 	ae.SetAPITokens(cfg.apiTokens)
+	ae.SetGCTTL(cfg.gcTTL)
 	ae.SetObserver(obs)
 	s.SetOnUpdate(ae.Update)
 	s.SetOnEvict(ae.RemoveFromTrees)
@@ -263,14 +264,14 @@ func openAcceptor(dataDir string) *paxos.Acceptor {
 // (otherwise there are no tables). The returned channel closes when it stops;
 // shutdown waits on it before finalizing so no merge is mid-flight when the
 // tables are closed. It returns nil in memory-only mode.
-func startCompaction(ctx context.Context, persist *persistence, s *store.Store) chan struct{} {
+func startCompaction(ctx context.Context, persist *persistence, s *store.Store, gcTTL time.Duration) chan struct{} {
 	if persist == nil {
 		return nil
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runCompaction(ctx, s)
+		runCompaction(ctx, s, gcTTL)
 	}()
 	return done
 }
