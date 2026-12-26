@@ -194,7 +194,7 @@ func (h *Handler) GetNode(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, errNoNodes, http.StatusServiceUnavailable)
 		return
 	}
-	RecordKeyLookup()
+	h.observer.KeyLookup()
 
 	readNodes := h.filterReadNodes(nodes)
 	if len(readNodes) == 0 {
