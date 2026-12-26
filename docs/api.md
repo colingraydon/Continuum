@@ -271,8 +271,8 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |
-| `continuum_http_requests_total` | Counter | Request count by method, path, status |
-| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and path |
+| `continuum_http_requests_total` | Counter | Request count by method, route, status. `path` is the matched route (`/keys/`, not `/keys/cart`), or `unmatched` for a 404/405. An unrecognized method is labeled `OTHER` |
+| `continuum_http_request_duration_seconds` | Histogram | Request latency by method and route (same labels) |
 | `continuum_ring_node_count` | Gauge | Current physical node count |
 | `continuum_ring_vnode_count` | Gauge | Current virtual node count |
 | `continuum_ring_key_lookups_total` | Counter | Total key lookups performed |
