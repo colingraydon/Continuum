@@ -69,7 +69,7 @@ effects.
 | Scenario | Faults | Expectation |
 | -------- | ------ | ----------- |
 | `LinearizableCASHealthy` | none | Hard assertion: the history linearizes |
-| `LinearizableCASAcrossPrimaryFailover` | SIGKILL + restart (downtime-gate wipe) | Hard assertion since bootstrapping rejoin (finding #10) |
+| `LinearizableCASAcrossPrimaryFailover` | SIGKILL + restart past the GC window (downtime-gate wipe) | Hard assertion since bootstrapping rejoin (finding #10) |
 | `LinearizableCASAcrossPartition` | asymmetric partition + heal | Hard assertion since paxos-backed CAS |
 
 Under the original primary-serialized CAS design, the churn scenarios failed

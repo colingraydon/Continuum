@@ -53,7 +53,7 @@ The 24-hour TTL provides roughly 2,880 anti-entropy sync cycles of headroom (30-
 
 > **Failure Mode - Tombstone Resurrection**
 >
-> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node whose last clean shutdown is older than `GCTTL` discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
+> If a node is partitioned for longer than `GCTTL` and the primary GCs a tombstone during that window, a naive reconnect would resurrect the deleted key. It would do so from the stale live value that the partitioned node still holds. With persistence enabled (`DATA_DIR`), the recovery driver enforces this invariant in code. A node that was down longer than `GCTTL` (less a one-hour margin) discards its local data and re-bootstraps from peers, so it can never reintroduce a value that other replicas have already GC'd. With persistence disabled, the same property holds for a trivial reason: an in-memory node loses all state on restart. See [docs/persistence.md](persistence.md) for the recovery flow.
 
 ## Design Decisions
 

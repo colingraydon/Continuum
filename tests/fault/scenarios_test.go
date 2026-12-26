@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// Scenario 1: a replica is SIGKILLed under sustained load and later restarted.
-// The crash restart trips the downtime gate (no clean shutdown ever happened
-// on that node), so it comes back empty and must be refilled by anti-entropy,
-// hinted handoff, and read repair. Invariants: every acknowledged write
+// Scenario 1: a replica is SIGKILLed under sustained load and later restarted
+// as if it had been down past the GC window, so the downtime gate wipes it.
+// It comes back empty and must be refilled by anti-entropy, hinted handoff,
+// and read repair. Invariants: every acknowledged write
 // survives, and all replicas converge after heal.
 func TestFault_ReplicaCrashRestartUnderLoad(t *testing.T) {
 	c := newCluster(t, clusterConfig{})
@@ -26,7 +26,8 @@ func TestFault_ReplicaCrashRestartUnderLoad(t *testing.T) {
 
 	time.Sleep(6 * time.Second) // writes must keep meeting W=2 on the survivors
 
-	t.Logf("restarting %s", victim.id)
+	t.Logf("restarting %s past the GC window", victim.id)
+	c.outlastGCWindow(victim)
 	c.restart(victim)
 	time.Sleep(3 * time.Second)
 
@@ -271,8 +272,9 @@ func TestFault_AsymmetricPartitionHeals(t *testing.T) {
 // set), the coordinator buffers hints for it, and then the coordinator is
 // SIGKILLed. Anti-entropy is effectively disabled, so the ONLY path that can
 // repair the replica is the coordinator replaying its hint log after
-// restart. The coordinator's own store data is wiped by the downtime gate,
-// which proves the hints (which carry full values) were themselves durable.
+// restart. The coordinator restarts as if down past the GC window, so the
+// downtime gate wipes its own store data. That proves the hints (which carry
+// full values) were themselves durable.
 func TestFault_HintLogSurvivesCoordinatorCrash(t *testing.T) {
 	c := newCluster(t, clusterConfig{syncIntervalMS: 600_000})
 	coordinator, replica := c.nodes[0], c.nodes[2]
@@ -287,6 +289,7 @@ func TestFault_HintLogSurvivesCoordinatorCrash(t *testing.T) {
 
 	t.Logf("crashing coordinator %s with buffered hints", coordinator.id)
 	c.kill(coordinator)
+	c.outlastGCWindow(coordinator)
 	replica.httpProxy.Heal()
 
 	t.Logf("restarting %s; hint log replay + alive-transition delivery must repair %s", coordinator.id, replica.id)

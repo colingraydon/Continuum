@@ -524,7 +524,7 @@ func main() {
 
 	n.gossiper.Start(ctx)
 	discarded := n.persist != nil && n.persist.discardedData
-	n.beginBootstrap(discarded)
+	bootstrapping := n.beginBootstrap(discarded)
 
 	// add self to ring
 	r.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, cfg.selfDC, cfg.selfZone, cfg.selfWeight)
@@ -541,6 +541,11 @@ func main() {
 	go runHintExpiry(ctx, n.hints)
 	go runHintDelivery(ctx, n.handler, cfg.hintDeliveryInterval)
 	n.compactionDone = startCompaction(ctx, n.persist, n.store)
+	if !bootstrapping {
+		// Recovered data is valid now. A bootstrapping node starts the
+		// heartbeat from startRepair once it has pulled its ranges back.
+		startAliveHeartbeat(ctx, n.persist)
+	}
 	n.server = startHTTPServer(cfg, httpPort, n.handler, serverTLS)
 	n.startRepair(ctx, discarded)
 

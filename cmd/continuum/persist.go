@@ -20,7 +20,8 @@ import (
 
 // On-disk layout under DATA_DIR:
 //
-//   meta.json               identity + last_clean_shutdown + latest_seq
+//   meta.json               identity + last_clean_shutdown + last_alive +
+//                           latest_seq
 //   incarnation             this node's gossip epoch, advanced on each restart
 //   tables/NNNNNNNN.sst     immutable SSTables, named by the WAL sequence
 //                           they cover (highest = replay skip threshold)
@@ -30,7 +31,8 @@ import (
 //   snap/NNNNNNNN.snap      legacy (pre-LSM) snapshot; migrated to an
 //                           SSTable on first startup, then removed
 //
-// recoverStore() runs on startup. finalize() runs on graceful shutdown.
+// recoverStore() runs on startup. markAlive() runs once local data is valid and
+// then periodically. finalize() runs on graceful shutdown.
 
 const (
 	metaFile        = "meta.json"
@@ -45,7 +47,19 @@ const (
 type persistMeta struct {
 	NodeID            string    `json:"node_id"`
 	LastCleanShutdown time.Time `json:"last_clean_shutdown"`
-	LatestSeq         uint64    `json:"latest_seq"`
+	// LastAlive is the latest heartbeat from a run whose local data was
+	// valid. Older meta files lack it and fall back to LastCleanShutdown.
+	LastAlive time.Time `json:"last_alive,omitempty"`
+	LatestSeq uint64    `json:"latest_seq"`
+}
+
+// lastAlive is the latest moment the node is known to have been running with
+// valid local data: its last heartbeat or its last clean shutdown.
+func (m persistMeta) lastAlive() time.Time {
+	if m.LastAlive.After(m.LastCleanShutdown) {
+		return m.LastAlive
+	}
+	return m.LastCleanShutdown
 }
 
 // persistence holds the open WAL writer and dir paths so finalize can
@@ -62,6 +76,12 @@ type persistence struct {
 	// (fault-harness finding #10). A first-ever start (nothing to discard)
 	// does not set it.
 	discardedData bool
+
+	// mu serializes meta writes between the alive heartbeat and finalize.
+	// closed is set by finalize so a late heartbeat cannot follow it.
+	mu        sync.Mutex
+	closed    bool
+	lastClean time.Time
 }
 
 // recoverStore opens dataDir, applies the downtime gate, attaches SSTables
@@ -94,7 +114,7 @@ func recoverStore(dataDir, nodeID string, gcTTL time.Duration, memtableMaxBytes,
 	// The cache must be installed before OpenTables so every reader — restored,
 	// flushed, or compacted — is attached to it.
 	s.SetBlockCache(sstable.NewCache(blockCacheBytes))
-	p := &persistence{dataDir: dataDir, nodeID: nodeID, s: s}
+	p := &persistence{dataDir: dataDir, nodeID: nodeID, s: s, lastClean: m.LastCleanShutdown}
 
 	if downtimeGateFired(m, hasMeta, gcTTL) {
 		logDowntimeGate(m, hasMeta, gcTTL)
@@ -177,14 +197,30 @@ func setupDataDirs(dataDir string) (walDir, tablesDir string, err error) {
 	return walDir, tablesDir, nil
 }
 
+// gateMargin is how much earlier than gcTTL the downtime gate fires: 1/24 of
+// the window, one hour of the 24h GCTTL. A tombstone written just before a
+// crash may not have reached this node yet; if the node then stays down until
+// peers GC it, the node comes back without it. Firing at gcTTL - gateMargin
+// keeps that safe as long as a live replica receives a tombstone within the
+// margin of its write, far above the 30-second anti-entropy interval.
+func gateMargin(gcTTL time.Duration) time.Duration {
+	return gcTTL / 24
+}
+
+// downtimeGateFired reports whether the node may have missed a tombstone GC
+// while it was down. Downtime is measured from the last moment the node is
+// known to have been alive with valid data, so a crash costs only the time it
+// was down. No meta, or meta with no timestamp, proves nothing and fires the
+// gate.
 func downtimeGateFired(m persistMeta, hasMeta bool, gcTTL time.Duration) bool {
-	return !hasMeta || m.LastCleanShutdown.IsZero() || time.Since(m.LastCleanShutdown) > gcTTL
+	last := m.lastAlive()
+	return !hasMeta || last.IsZero() || time.Since(last) > gcTTL-gateMargin(gcTTL)
 }
 
 func logDowntimeGate(m persistMeta, hasMeta bool, gcTTL time.Duration) {
 	if hasMeta {
-		log.Printf("persist: last clean shutdown was %v ago > GCTTL %v; discarding local data and re-bootstrapping",
-			time.Since(m.LastCleanShutdown).Round(time.Second), gcTTL)
+		log.Printf("persist: node was last alive %v ago > GCTTL %v minus %v margin; discarding local data and re-bootstrapping",
+			time.Since(m.lastAlive()).Round(time.Second), gcTTL, gateMargin(gcTTL))
 	} else {
 		log.Printf("persist: no prior meta; starting fresh")
 	}
@@ -242,6 +278,37 @@ func openWALAndReturn(s *store.Store, p *persistence, walDir, tablesDir string, 
 	return s, p, nil
 }
 
+// markAlive records in meta that the node is running with valid local data.
+// The downtime gate measures from this heartbeat, so it must only be called
+// once the data is valid: after recovery when the node is not bootstrapping,
+// or after bootstrapping ends. Until then meta keeps its old timestamps, and a
+// crash mid-bootstrap still fires the gate on restart. A no-op after finalize
+// and on a nil receiver (memory-only mode).
+func (p *persistence) markAlive() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	return p.writeMeta(p.lastClean, time.Now())
+}
+
+func (p *persistence) writeMeta(lastClean, lastAlive time.Time) error {
+	next := persistMeta{
+		NodeID:            p.nodeID,
+		LastCleanShutdown: lastClean,
+		LastAlive:         lastAlive,
+		LatestSeq:         p.s.LastSeq(),
+	}
+	if err := writePersistMeta(filepath.Join(p.dataDir, metaFile), next); err != nil {
+		return fmt.Errorf("persist: write meta: %w", err)
+	}
+	return nil
+}
+
 // finalize flushes the memtable to a final SSTable (which truncates covered
 // WAL segments), closes the table readers and the WAL, and updates meta with
 // last_clean_shutdown. Safe to call on a nil receiver — useful for
@@ -259,15 +326,11 @@ func (p *persistence) finalize() error {
 	if err := p.w.Close(); err != nil {
 		return fmt.Errorf("persist: close wal: %w", err)
 	}
-	next := persistMeta{
-		NodeID:            p.nodeID,
-		LastCleanShutdown: time.Now(),
-		LatestSeq:         p.s.LastSeq(),
-	}
-	if err := writePersistMeta(filepath.Join(p.dataDir, metaFile), next); err != nil {
-		return fmt.Errorf("persist: write meta: %w", err)
-	}
-	return nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	now := time.Now()
+	return p.writeMeta(now, now)
 }
 
 func readPersistMeta(path string) (persistMeta, bool, error) {
@@ -290,8 +353,13 @@ func writePersistMeta(path string, m persistMeta) error {
 	if err != nil {
 		return err
 	}
+	// Sync the temp file before the rename. Without it a crash can leave the
+	// rename durable but the contents not, and an empty or partial meta.json
+	// fails recovery. The heartbeat rewrites meta every minute, so the window
+	// is not rare.
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := writeFileSync(tmp, data); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -299,6 +367,22 @@ func writePersistMeta(path string, m persistMeta) error {
 		return err
 	}
 	return fsyncDir(filepath.Dir(path))
+}
+
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func fsyncDir(path string) error {

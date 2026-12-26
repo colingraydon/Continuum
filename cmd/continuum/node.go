@@ -90,14 +90,49 @@ func openGossipTransport(cfg config) *gossip.Transport {
 // migration is complete. Two triggers: a configured seed join, and a
 // downtime-gate discard — a wiped rejoiner still holds its paxos promises but
 // its store can no longer vouch for the keys it replicates (finding #10).
-func (n *node) beginBootstrap(discarded bool) {
-	if len(n.cfg.seedNodes) > 0 || discarded {
+// It reports whether the node is bootstrapping.
+func (n *node) beginBootstrap(discarded bool) bool {
+	bootstrapping := len(n.cfg.seedNodes) > 0 || discarded
+	if bootstrapping {
 		n.members.SetBootstrapping(n.cfg.selfID, true)
 	}
 	if len(n.cfg.seedNodes) > 0 {
 		log.Printf("bootstrapping from seed nodes: %v", n.cfg.seedNodes)
 		n.gossiper.Bootstrap(n.cfg.seedNodes)
 	}
+	return bootstrapping
+}
+
+// aliveInterval is how often a running node refreshes last_alive in meta.
+// The downtime gate measures from the last refresh, so it can overstate
+// downtime by up to this much. That errs toward discarding, the safe side.
+const aliveInterval = time.Minute
+
+// startAliveHeartbeat records the node as alive now, then every aliveInterval
+// until ctx ends. Call it only once local data is valid (see markAlive). The
+// first write is synchronous, so the node is on record before it serves.
+func startAliveHeartbeat(ctx context.Context, p *persistence) {
+	if p == nil {
+		return
+	}
+	touch := func() {
+		if err := p.markAlive(); err != nil {
+			log.Printf("persist: alive heartbeat: %v", err)
+		}
+	}
+	touch()
+	go func() {
+		ticker := time.NewTicker(aliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				touch()
+			}
+		}
+	}()
 }
 
 // advertisedPort returns the port of SELF_ADDRESS. An invalid address is fatal.
@@ -226,9 +261,10 @@ func startHTTPServer(cfg config, httpPort string, h *api.Handler, serverTLS *tls
 // with absent state. The wiped path may have no seeds configured (the fault
 // harness re-registers members instead), so it waits for membership before
 // pulling; a node that stays alone past the grace period has no one to
-// repair from and serves standalone.
+// repair from and serves standalone. Either way, local data is valid once
+// bootstrapping ends, so the alive heartbeat starts then.
 func (n *node) startRepair(ctx context.Context, discarded bool) {
-	ml, h, selfID := n.members, n.handler, n.cfg.selfID
+	ml, h, selfID, p := n.members, n.handler, n.cfg.selfID, n.persist
 	switch {
 	case discarded:
 		go func() {
@@ -238,11 +274,13 @@ func (n *node) startRepair(ctx context.Context, discarded bool) {
 				log.Printf("migration: no peers within %v after data discard; serving standalone", wipedRejoinGrace)
 			}
 			ml.SetBootstrapping(selfID, false)
+			startAliveHeartbeat(ctx, p)
 		}()
 	case len(n.cfg.seedNodes) > 0:
 		go func() {
 			h.Bootstrap()
 			ml.SetBootstrapping(selfID, false)
+			startAliveHeartbeat(ctx, p)
 		}()
 	}
 }
