@@ -115,7 +115,7 @@ Key invariants:
    - `EVICT` → eviction path. It leaves an evict marker if the key is still visible in a table.
    - `GC` → remove keys + `tombstoneAges` directly.
    - `CHECKPOINT` → legacy v1 record, decoded and ignored.
-6. Open the next WAL segment for writes and install the flush policy. After recovery, the Merkle trees restore from `merkle.json` when its stamped WAL sequence matches the recovered `LastSeq` (a clean restart). Otherwise `ae.rebuild()` repopulates them from `store.KeyHashes()`, which is a merged scan across memtable + tables. That is the crash-recovery path, since WAL replay suppresses tree callbacks. Only now does startup proceed, and gossip stays in bootstrapping until recovery is done. (`meta.json` is rewritten only at the next clean shutdown.)
+6. Open the next WAL segment for writes and install the flush policy. If the WAL ends below the recovered `LastSeq`, the writer first rotates to a new segment that starts at `LastSeq + 1`. This can happen after a power loss: a flush can record a sequence in the manifest's `MaxSeq` before the WAL fsync that covers it, so the WAL loses that record but the table keeps it. Without the skip, new writes would reuse sequences at or below `applied_seq`, and the next replay would drop them. After recovery, the Merkle trees restore from `merkle.json` when its stamped WAL sequence matches the recovered `LastSeq` (a clean restart). Otherwise `ae.rebuild()` repopulates them from `store.KeyHashes()`, which is a merged scan across memtable + tables. That is the crash-recovery path, since WAL replay suppresses tree callbacks. Only now does startup proceed, and gossip stays in bootstrapping until recovery is done. (`meta.json` is rewritten only at the next clean shutdown.)
 
 ## Flush flow
 

@@ -272,6 +272,13 @@ func openWALAndReturn(s *store.Store, p *persistence, walDir, tablesDir string, 
 	if err != nil {
 		return nil, nil, err
 	}
+	// Tables or a snapshot can cover sequences the WAL lost in a power cut
+	// (a flush can finish before the WAL fsync). Start past them so new
+	// writes are never at or below the next replay's skip threshold.
+	if err := w.AdvanceTo(s.LastSeq() + 1); err != nil {
+		_ = w.Close()
+		return nil, nil, err
+	}
 	p.w = w
 	s.SetWAL(w)
 	s.SetFlushPolicy(tablesDir, memtableMaxBytes)

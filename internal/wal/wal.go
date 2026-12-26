@@ -288,9 +288,10 @@ func (w *Writer) TruncateThrough(snapshotSeq uint64) error {
 	if len(segs) <= 1 {
 		return nil
 	}
-	// Sequence numbers are contiguous across segments by construction, so
-	// segment i ends at seq(segment i+1) - 1. The loop stops before the
-	// last segment, which is always the currently-open one.
+	// Segment i ends at or before seq(segment i+1) - 1: sequences are
+	// contiguous, except for a gap AdvanceTo can leave, which holds no
+	// records. The loop stops before the last segment, which is always the
+	// currently-open one.
 	for i := 0; i < len(segs)-1; i++ {
 		nextStart, err := segmentStartSeq(segs[i+1])
 		if err != nil {
@@ -320,6 +321,31 @@ func (w *Writer) Rotate() error {
 		return nil
 	}
 	return w.rotateLocked(w.nextSeq)
+}
+
+// AdvanceTo makes the next Append assign at least seq. If the writer is
+// already at or past seq it does nothing; otherwise it rotates to a new
+// segment that starts at seq, leaving a gap in the sequence space.
+//
+// Call it after Open with one past the highest sequence any durable state
+// (SSTables, a snapshot) already covers. A flush can record a table's MaxSeq
+// before the WAL fsync that covers it, so after a power loss the WAL can end
+// below that MaxSeq. Without the advance, new writes would reuse sequences at
+// or below the replay skip threshold and be skipped on the next replay.
+func (w *Writer) AdvanceTo(seq uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return errors.New("wal: writer closed")
+	}
+	if w.nextSeq >= seq {
+		return nil
+	}
+	if err := w.rotateLocked(seq); err != nil {
+		return err
+	}
+	w.nextSeq = seq
+	return nil
 }
 
 func (w *Writer) rotateLocked(startSeq uint64) error {
