@@ -90,6 +90,15 @@ func (m *Metrics) RegisterBlockCache(stats func() sstable.CacheStats) error {
 	return nil
 }
 
+// RegisterHints exposes the hint store per target node, read at scrape time:
+// pending is the number of hints buffered now, lost the cumulative number
+// dropped undelivered (cap eviction or TTL expiry). A rising lost count means
+// writes that only anti-entropy will carry to that replica. The node label is
+// bounded by cluster membership.
+func (m *Metrics) RegisterHints(pending, lost func() map[string]int) error {
+	return m.reg.Register(&hintCollector{pending: pending, lost: lost})
+}
+
 // Handler serves the registry in the Prometheus text format.
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
@@ -151,5 +160,29 @@ func (c *clusterCollector) Collect(ch chan<- prometheus.Metric) {
 		{descDead, float64(s.DeadNodes)},
 	} {
 		ch <- prometheus.MustNewConstMetric(g.d, prometheus.GaugeValue, g.v)
+	}
+}
+
+var (
+	descHintsPending = prometheus.NewDesc("continuum_hints_pending", "Hints buffered for a target node, awaiting delivery", []string{"node"}, nil)
+	descHintsLost    = prometheus.NewDesc("continuum_hints_lost_total", "Hints for a target node dropped undelivered (cap eviction or TTL expiry)", []string{"node"}, nil)
+)
+
+// hintCollector emits one pending gauge and one lost counter per node.
+type hintCollector struct {
+	pending, lost func() map[string]int
+}
+
+func (c *hintCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- descHintsPending
+	ch <- descHintsLost
+}
+
+func (c *hintCollector) Collect(ch chan<- prometheus.Metric) {
+	for node, n := range c.pending() {
+		ch <- prometheus.MustNewConstMetric(descHintsPending, prometheus.GaugeValue, float64(n), node)
+	}
+	for node, n := range c.lost() {
+		ch <- prometheus.MustNewConstMetric(descHintsLost, prometheus.CounterValue, float64(n), node)
 	}
 }
