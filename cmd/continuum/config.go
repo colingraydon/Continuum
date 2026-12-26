@@ -261,6 +261,7 @@ func loadConfig() config {
 	}
 
 	gossipPort := getEnvString("GOSSIP_PORT", "8081")
+	replicaTimeout := getEnvDurationMs("REPLICA_TIMEOUT_MS", 500*time.Millisecond)
 
 	return config{
 		replicas:             getEnvInt("REPLICAS", 150),
@@ -275,13 +276,10 @@ func loadConfig() config {
 		gossipPort:           gossipPort,
 		gossipAdvertise:      getEnvString("GOSSIP_ADVERTISE_ADDR", net.JoinHostPort(advertiseHost(selfAddress), gossipPort)),
 		seedNodes:            seedNodes,
-		replicaTimeout:       getEnvDurationMs("REPLICA_TIMEOUT_MS", 500*time.Millisecond),
+		replicaTimeout:       replicaTimeout,
 		syncInterval:         getEnvDurationMs("SYNC_INTERVAL_MS", 30*time.Second),
 		hintDeliveryInterval: getEnvDurationMs("HINT_DELIVERY_INTERVAL_MS", 30*time.Second),
-		// Four times the same-DC budget: enough for a cross-continent round
-		// trip, still short enough that a genuinely dead remote replica is
-		// hinted rather than holding the fan-out goroutine open.
-		crossDCReplicaTimeout: getEnvDurationMs("CROSS_DC_REPLICA_TIMEOUT_MS", 2*time.Second),
+		crossDCReplicaTimeout: getEnvDurationMs("CROSS_DC_REPLICA_TIMEOUT_MS", defaultCrossDCReplicaTimeout(replicaTimeout)),
 		crossDCSyncEvery:      getEnvPositiveInt("CROSS_DC_SYNC_EVERY", 4),
 		selfWeight:            getEnvFloat64("SELF_WEIGHT", 1.0),
 		selfZone:              getEnvString("SELF_ZONE", ""),
@@ -298,6 +296,20 @@ func loadConfig() config {
 		hintTTL:               hintTTL,
 		hintCapPerNode:        getEnvPositiveInt("HINT_CAP_PER_NODE", defaultHintCapPerNode),
 	}
+}
+
+// minCrossDCReplicaTimeout is the floor of the default cross-DC replica
+// budget: enough for a cross-continent round trip, still short enough that a
+// dead remote replica is hinted rather than holding the fan-out goroutine open.
+const minCrossDCReplicaTimeout = 2 * time.Second
+
+// defaultCrossDCReplicaTimeout is the cross-DC replica budget used when
+// CROSS_DC_REPLICA_TIMEOUT_MS is unset: REPLICA_TIMEOUT_MS, but never below
+// minCrossDCReplicaTimeout. A WAN hop must never get less time than a
+// same-DC one, or a raised REPLICA_TIMEOUT_MS would hint healthy remote
+// replicas.
+func defaultCrossDCReplicaTimeout(replicaTimeout time.Duration) time.Duration {
+	return max(replicaTimeout, minCrossDCReplicaTimeout)
 }
 
 // requirePeerCert parses TLS_REQUIRE_PEER_CERT. Empty and "false" leave it

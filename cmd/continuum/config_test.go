@@ -397,3 +397,27 @@ func TestLoadConfig_SafetyWindows(t *testing.T) {
 		t.Errorf("overrides = gc %v, hint %v, cap %d; want 2h, 10m, 500", cfg.gcTTL, cfg.hintTTL, cfg.hintCapPerNode)
 	}
 }
+
+// An unset CROSS_DC_REPLICA_TIMEOUT_MS follows REPLICA_TIMEOUT_MS, so the WAN
+// budget is never smaller than the same-DC one, and it never drops below 2s.
+func TestLoadConfig_CrossDCReplicaTimeoutDefault(t *testing.T) {
+	cases := []struct {
+		replica, crossDC string
+		want             time.Duration
+	}{
+		{"", "", 2 * time.Second},
+		{"250", "", 2 * time.Second},
+		{"2000", "", 2 * time.Second},
+		{"5000", "", 5 * time.Second},
+		{"5000", "3000", 3 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.replica+"/"+tc.crossDC, func(t *testing.T) {
+			t.Setenv("REPLICA_TIMEOUT_MS", tc.replica)
+			t.Setenv("CROSS_DC_REPLICA_TIMEOUT_MS", tc.crossDC)
+			if got := loadConfig().crossDCReplicaTimeout; got != tc.want {
+				t.Errorf("crossDCReplicaTimeout = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
