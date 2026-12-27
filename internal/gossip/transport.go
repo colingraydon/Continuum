@@ -56,6 +56,8 @@ type Transport struct {
 	// auth, when set, signs every datagram sent and drops any received
 	// without a valid tag. Nil sends and accepts unsigned datagrams.
 	auth *authenticator
+	// obs receives datagram events; see SetObserver.
+	obs Observer
 }
 
 // SetKeys turns on datagram authentication with keys (see ParseKeys). Every
@@ -88,6 +90,7 @@ func NewTransport(port string) (*Transport, error) {
 		conn:     conn,
 		port:     port,
 		incoming: make(chan *GossipMessage, 256),
+		obs:      nopObserver{},
 	}, nil
 }
 
@@ -108,24 +111,37 @@ func (t *Transport) listen() {
 		if err != nil {
 			return
 		}
+		t.obs.DatagramReceived()
+		if reason := t.deliver(buf[:n], n == len(buf)); reason != "" {
+			t.obs.DatagramDropped(reason)
+		}
+	}
+}
 
-		data := buf[:n]
-		if t.auth != nil {
-			var ok bool
-			if data, ok = t.auth.open(data); !ok {
-				continue // unsigned, or signed with a key we do not hold
-			}
+// deliver authenticates and decodes one datagram and queues it for the
+// gossiper. It returns the Drop* reason when the datagram is discarded, or
+// "" once it is queued. full means the datagram filled the receive buffer:
+// no valid datagram is that large (IPv4 caps a UDP payload at 65,507 bytes),
+// so it was truncated.
+func (t *Transport) deliver(data []byte, full bool) (dropReason string) {
+	if full {
+		return DropTooLarge
+	}
+	if t.auth != nil {
+		var ok bool
+		if data, ok = t.auth.open(data); !ok {
+			return DropAuth // unsigned, or signed with a key we do not hold
 		}
-		var msg GossipMessage
-		if err := json.Unmarshal(data, &msg); err != nil {
-			continue
-		}
-
-		select {
-		case t.incoming <- &msg:
-		default:
-			// drop message if channel is full
-		}
+	}
+	var msg GossipMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return DropParse
+	}
+	select {
+	case t.incoming <- &msg:
+		return ""
+	default:
+		return DropQueueFull
 	}
 }
 
@@ -162,6 +178,7 @@ func (t *Transport) Send(address string, msg *GossipMessage) error {
 		if _, err := t.conn.WriteToUDP(p, addr); err != nil {
 			return err
 		}
+		t.obs.DatagramSent()
 	}
 	return nil
 }

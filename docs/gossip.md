@@ -102,6 +102,12 @@ The node learns its correct epoch two ways:
 
 Refutation only fires when the node *receives* gossip about itself. That is why the [seed bootstrap reply](#seed-nodes) is part of the same fix. It guarantees that a rejoining node gets that inbound message even after peers have buried it. Persistence removes the dependency entirely for the common case. A node with `DATA_DIR` never needs a peer to remember it in order to reclaim a fresh epoch. Without `DATA_DIR`, the node runs in refutation-only mode and behaves as before.
 
+### Metrics
+
+The UDP transport counts the datagrams it sends and receives in `continuum_gossip_datagrams_sent_total` and `continuum_gossip_datagrams_received_total`. `continuum_gossip_datagrams_dropped_total` counts received datagrams it discards, by `reason`: `auth` (no valid HMAC tag), `parse` (not a gossip message), `too_large` (filled the 65,536-byte receive buffer, so it was truncated), or `queue_full` (the receive queue was full). A steady `auth` count usually means a node with the wrong `GOSSIP_KEY`.
+
+The member list counts failure-detector transitions: `continuum_gossip_suspicions_total` (alive to suspect) and `continuum_gossip_suspect_to_dead_total` (suspect to dead). `continuum_gossip_refutations_total` counts the times this node advanced its incarnation to refute gossip about itself. Many suspicions followed by refutations on the other side, with few deaths, point to a stale threshold that is too tight for the network. The member counts by status are the `continuum_ring_healthy_nodes`, `continuum_ring_suspect_nodes` and `continuum_ring_dead_nodes` gauges. See [Operations](operations.md#prometheus-metrics).
+
 ## Design Decisions
 
 ### UDP over TCP for Gossip Messages

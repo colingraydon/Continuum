@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/colingraydon/continuum/api"
+	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/sstable"
@@ -46,10 +47,16 @@ type Metrics struct {
 	// The paxos series have fixed label sets, so their children are created
 	// up front: every series is exported from startup at zero, and an event
 	// is a map lookup rather than a label hash.
-	casOutcomes   map[string]prometheus.Counter
-	paxosPhases   map[string]prometheus.Observer
-	paxosVotes    map[string][2]prometheus.Counter // [rejected, granted]
-	paxosInFlight prometheus.Counter
+	casOutcomes     map[string]prometheus.Counter
+	paxosPhases     map[string]prometheus.Observer
+	paxosVotes      map[string][2]prometheus.Counter // [rejected, granted]
+	paxosInFlight   prometheus.Counter
+	gossipSent      prometheus.Counter
+	gossipReceived  prometheus.Counter
+	gossipDropped   map[string]prometheus.Counter // by fixed drop reason
+	gossipSuspected prometheus.Counter
+	gossipDied      prometheus.Counter
+	gossipRefuted   prometheus.Counter
 }
 
 // New returns Metrics on a fresh registry that also carries the Go runtime
@@ -133,6 +140,7 @@ func New() (*Metrics, error) {
 		}),
 	}
 	pv := m.newPaxosSeries()
+	dropped := m.newGossipSeries()
 	for _, c := range []prometheus.Collector{
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -141,6 +149,7 @@ func New() (*Metrics, error) {
 		m.walAppends, m.walBytes, m.walFsync, m.walBatch, m.walRotations,
 		m.flushDuration, m.flushBytes, m.compDuration, m.compTablesIn, m.compTablesOut, m.compTombstones,
 		pv.cas, pv.phases, pv.votes, m.paxosInFlight,
+		m.gossipSent, m.gossipReceived, dropped, m.gossipSuspected, m.gossipDied, m.gossipRefuted,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
@@ -262,6 +271,55 @@ func (m *Metrics) PaxosVote(phase string, granted bool) {
 		c[0].Inc()
 	}
 }
+
+// newGossipSeries builds the gossip series and returns the drop vector for
+// registration; m keeps its pre-created children.
+func (m *Metrics) newGossipSeries() *prometheus.CounterVec {
+	counter := func(name, help string) prometheus.Counter {
+		return prometheus.NewCounter(prometheus.CounterOpts{Name: name, Help: help})
+	}
+	m.gossipSent = counter("continuum_gossip_datagrams_sent_total", "Gossip datagrams written to the UDP socket")
+	m.gossipReceived = counter("continuum_gossip_datagrams_received_total", "Gossip datagrams read from the UDP socket, before authentication and decoding")
+	m.gossipSuspected = counter("continuum_gossip_suspicions_total", "Members this node's failure detector moved from alive to suspect")
+	m.gossipDied = counter("continuum_gossip_suspect_to_dead_total", "Members moved from suspect to dead on this node")
+	m.gossipRefuted = counter("continuum_gossip_refutations_total", "Times this node advanced its incarnation to refute gossip that it was suspect, dead, or on a stale epoch")
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "continuum_gossip_datagrams_dropped_total",
+		Help: "Received gossip datagrams discarded, by reason (auth, parse, too_large, queue_full)",
+	}, []string{"reason"})
+	m.gossipDropped = map[string]prometheus.Counter{}
+	for _, r := range []string{gossip.DropAuth, gossip.DropParse, gossip.DropTooLarge, gossip.DropQueueFull} {
+		m.gossipDropped[r] = dropped.WithLabelValues(r)
+	}
+	return dropped
+}
+
+// DatagramSent records one gossip datagram sent. It implements
+// gossip.Observer.
+func (m *Metrics) DatagramSent() { m.gossipSent.Inc() }
+
+// DatagramReceived records one gossip datagram read. It implements
+// gossip.Observer.
+func (m *Metrics) DatagramReceived() { m.gossipReceived.Inc() }
+
+// DatagramDropped records one discarded gossip datagram. It implements
+// gossip.Observer.
+func (m *Metrics) DatagramDropped(reason string) {
+	if c, ok := m.gossipDropped[reason]; ok {
+		c.Inc()
+	}
+}
+
+// MemberSuspected records one alive-to-suspect transition. It implements
+// gossip.Observer.
+func (m *Metrics) MemberSuspected() { m.gossipSuspected.Inc() }
+
+// SuspectDeclaredDead records one suspect-to-dead transition. It implements
+// gossip.Observer.
+func (m *Metrics) SuspectDeclaredDead() { m.gossipDied.Inc() }
+
+// Refuted records one self-refutation. It implements gossip.Observer.
+func (m *Metrics) Refuted() { m.gossipRefuted.Inc() }
 
 // storageWorkBuckets spans flush and compaction times: 1ms to ~16s.
 var storageWorkBuckets = prometheus.ExponentialBuckets(0.001, 2, 15)
