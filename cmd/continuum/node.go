@@ -381,6 +381,9 @@ func (n *node) shutdown() {
 	if err := n.server.Shutdown(drainCtx); err != nil {
 		slog.Error("shutdown: drain failed", "err", err)
 	}
+	// A write that met quorum has returned, but its slower replicas may not
+	// have answered yet. Wait for the hints for the ones that fail.
+	n.handler.WaitForHintWrites()
 
 	slog.Info("shutdown: pushing keys to successors")
 	n.handler.PushKeysToSuccessors()
