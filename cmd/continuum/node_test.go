@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +18,8 @@ import (
 
 // newTestNode wires a single persistent node the way main does, except that
 // gossip binds an ephemeral port and the HTTP server is left to the caller.
-func newTestNode(t *testing.T, dataDir string) *node {
+// opts adjust the config before anything is built.
+func newTestNode(t *testing.T, dataDir string, opts ...func(*config)) *node {
 	t.Helper()
 	cfg := config{
 		replicas:             8,
@@ -37,6 +40,9 @@ func newTestNode(t *testing.T, dataDir string) *node {
 		gcTTL:                antientropy.GCTTL,
 		hintTTL:              defaultHintTTL,
 		hintCapPerNode:       defaultHintCapPerNode,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -109,5 +115,59 @@ func waitUntilRefused(addr string, timeout time.Duration) {
 		}
 		_ = c.Close()
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A write acknowledged at W=1 leaves a goroutine waiting on the slower
+// replicas, and it stores a hint for each one that fails. The HTTP drain does
+// not wait for that goroutine, so shutdown must, or the hint lands after the
+// hint store is closed and a restart loses it.
+func TestShutdown_PersistsHintsFromWritesAckedBeforeDrain(t *testing.T) {
+	dir := t.TempDir()
+	n := newTestNode(t, dir, func(c *config) { c.replicationFactor = 2 })
+
+	// n2 accepts the handoff push at once but stalls replica writes past the
+	// replica timeout, so the write's hint is stored late.
+	release := make(chan struct{})
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/keys/") {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(peer.Close)
+	t.Cleanup(func() { close(release) })
+	n.members.Add("n2", strings.TrimPrefix(peer.URL, "http://"))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	n.server = newHTTPServer(addr, api.BuildMux(n.handler), nil)
+	go func() { _ = n.server.Serve(ln) }()
+
+	req, err := http.NewRequest(http.MethodPut, "http://"+addr+"/keys/k", strings.NewReader(`{"value":"v"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT status %d, want 204", resp.StatusCode)
+	}
+
+	n.shutdown()
+
+	reopened := openHintStore(dir, defaultHintCapPerNode, defaultHintTTL)
+	t.Cleanup(func() { _ = reopened.Close() })
+	if got := reopened.Pending()["n2"]; got != 1 {
+		t.Fatalf("hints for n2 after restart = %d, want 1: the hint for the timed-out replica was lost", got)
 	}
 }

@@ -119,8 +119,11 @@ type Handler struct {
 	memberList *gossip.MemberList
 	store      *store.Store
 	hintStore  *hintstore.HintStore
-	syncTrees  SyncTreeProvider
-	selfID     string
+	// hintWriters tracks the goroutines bufferHints leaves behind to collect
+	// late replica results; see WaitForHintWrites.
+	hintWriters sync.WaitGroup
+	syncTrees   SyncTreeProvider
+	selfID      string
 	// selfDC is this node's data center, the scope for LOCAL_ consistency
 	// levels. Empty when unlabeled, which disqualifies those levels.
 	selfDC            string

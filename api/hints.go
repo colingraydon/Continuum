@@ -26,7 +26,9 @@ func (h *Handler) bufferHints(template hintstore.Hint, preQuorumFailed []string,
 	if remaining > 0 {
 		captured := make([]string, len(preQuorumFailed))
 		copy(captured, preQuorumFailed)
+		h.hintWriters.Add(1)
 		go func() {
+			defer h.hintWriters.Done()
 			for range remaining {
 				if r := <-ch; r.err != nil {
 					captured = append(captured, r.nodeID)
@@ -37,6 +39,16 @@ func (h *Handler) bufferHints(template hintstore.Hint, preQuorumFailed []string,
 	} else {
 		storeFn(preQuorumFailed)
 	}
+}
+
+// WaitForHintWrites blocks until every hint-buffering goroutine started by a
+// write has stored its hints. A write that met quorum returns before its
+// slower replicas answer, so the HTTP drain does not cover these goroutines.
+// Shutdown calls this after the drain and before the hint flush and close, so
+// a hint for a replica that timed out is persisted rather than stored after
+// the log is closed. Each goroutine ends within one replica timeout.
+func (h *Handler) WaitForHintWrites() {
+	h.hintWriters.Wait()
 }
 
 // DeliverHints drains all buffered hints for nodeID and replays them to

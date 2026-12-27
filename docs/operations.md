@@ -192,7 +192,7 @@ continuum_ring_key_lookups_total
 
 Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
-1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged.
+1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged. A write that met its quorum may still be waiting on a slower replica, so the node also waits, for at most one replica timeout, until those writes have stored a hint for each replica that failed.
 2. Pushes all locally-held keys to alive successor nodes.
 3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3.
 4. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
