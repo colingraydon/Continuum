@@ -11,7 +11,7 @@ import "time"
 var processStart = float64(time.Now().Unix())
 
 func newProcessCollector() collector {
-	return processCollector([]desc{descStartTime}, func() []processSample {
-		return []processSample{{descStartTime, kindGauge, processStart}}
+	return snapshotCollector([]desc{descStartTime}, func() []scrapeValue {
+		return []scrapeValue{{descStartTime, kindGauge, processStart}}
 	})
 }
