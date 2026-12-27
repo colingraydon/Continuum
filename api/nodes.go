@@ -1,7 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -74,16 +78,53 @@ func (h *Handler) GetNodes(w http.ResponseWriter, req *http.Request) {
 	nodes := h.ring.GetNodes()
 	resp := make([]NodeResponse, 0, len(nodes))
 	for _, n := range nodes {
-		resp = append(resp, NodeResponse{
-			ID:      n.ID,
-			Address: n.Address,
-			Status:  h.nodeStatus(n.ID),
-		})
+		nr := NodeResponse{ID: n.ID, Address: n.Address, Status: "unknown", Self: n.ID == h.selfID}
+		if m, ok := h.memberList.Get(n.ID); ok {
+			nr.Status, nr.GossipAddress = m.Status.String(), m.GossipAddr
+		}
+		resp = append(resp, nr)
 	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		http.Error(w, errFailedWrite, http.StatusInternalServerError)
 	}
+}
+
+// seedLookupTimeout bounds one SeedGossipAddr request. The joiner retries
+// its bootstrap every second, so a seed that is unreachable for now must not
+// hold up the retry for long.
+const seedLookupTimeout = time.Second
+
+// SeedGossipAddr asks the node at seed, an HTTP address from SEED_NODES, for
+// the UDP address it receives gossip on: the gossip_address of the entry GET
+// /nodes marks self. Seeds may use a different GOSSIP_PORT from the joiner
+// (local multi-process clusters, port mapping), so the joiner cannot derive
+// it from its own port.
+func (h *Handler) SeedGossipAddr(seed string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), seedLookupTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.nodeURL(seed, "/nodes"), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := h.replicaClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET /nodes returned %d", resp.StatusCode)
+	}
+	var nodes []NodeResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, h.maxInternalBodyBytes)).Decode(&nodes); err != nil {
+		return "", err
+	}
+	for _, n := range nodes {
+		if n.Self && n.GossipAddress != "" {
+			return n.GossipAddress, nil
+		}
+	}
+	return "", errors.New("GET /nodes has no self entry with a gossip address")
 }
 
 func (h *Handler) GetStats(w http.ResponseWriter, req *http.Request) {

@@ -38,7 +38,7 @@ func TestFault_SeedJoin(t *testing.T) {
 		skip string
 	}{
 		{name: "RF3", rf: 3, seeds: plainSeed, skip: "#183, #184"},
-		{name: "RF1_RangeHandedOver", rf: 1, seeds: plainSeed, skip: "#183"},
+		{name: "RF1_RangeHandedOver", rf: 1, seeds: plainSeed},
 		{name: "SeedUnreachableAtStart", rf: 3, seeds: plainSeed, blockSeed: 5 * time.Second, skip: "#183, #184"},
 		{name: "SpacesAndEmptyEntries", rf: 3, seeds: func(s string) string { return " " + s + ", ," }, skip: "#183, #184"},
 	}

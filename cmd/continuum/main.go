@@ -283,6 +283,9 @@ func main() {
 	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, clientTLS, n.merklePath, n.metrics)
 	n.startHandler(r, clientTLS)
 	hptr.Store(n.handler)
+	// Bootstrap resends from startRepair look up each seed's gossip address
+	// over HTTP; the first datagram, sent above, uses the shared-port guess.
+	n.gossiper.SetSeedResolver(n.handler.SeedGossipAddr)
 
 	go runHintExpiry(ctx, n.hints)
 	go runHintDelivery(ctx, n.handler, cfg.hintDeliveryInterval)

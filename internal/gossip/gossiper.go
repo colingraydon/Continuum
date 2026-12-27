@@ -22,7 +22,13 @@ type Gossiper struct {
 	gossipPort string
 	interval   time.Duration
 	stale      time.Duration
+	// seedResolver looks up a seed's gossip address; see SetSeedResolver.
+	seedResolver SeedResolver
 }
+
+// SeedResolver maps a SEED_NODES entry, which is an HTTP address, to the UDP
+// address that seed receives gossip on.
+type SeedResolver func(seed string) (gossipAddr string, err error)
 
 func NewGossiper(selfID, gossipPort string, ml *MemberList, t Conn) *Gossiper {
 	return &Gossiper{
@@ -253,6 +259,16 @@ func (g *Gossiper) NotifyDead() {
 	}
 }
 
+// SetSeedResolver installs the lookup Bootstrap uses to find each seed's
+// gossip address. Without one, or when it fails, Bootstrap falls back to the
+// seed's host on this node's own gossip port. Call it before Bootstrap runs
+// on another goroutine.
+func (g *Gossiper) SetSeedResolver(r SeedResolver) {
+	g.seedResolver = r
+}
+
+// Bootstrap pushes this node's member list to each seed with WantReply set,
+// so the seed answers with the cluster's member list.
 func (g *Gossiper) Bootstrap(seedNodes []string) {
 	members := g.memberList.GetAll()
 	msg := &GossipMessage{
@@ -263,11 +279,26 @@ func (g *Gossiper) Bootstrap(seedNodes []string) {
 	}
 
 	for _, addr := range seedNodes {
-		gossipAddr := fmt.Sprintf("%s:%s", gossipHost(addr), g.gossipPort)
+		gossipAddr := g.seedGossipAddr(addr)
 		if err := g.transport.Send(gossipAddr, msg); err != nil {
 			slog.Warn("gossip: bootstrap from seed failed", "seed", addr, "err", err)
 		}
 	}
+}
+
+// seedGossipAddr is the UDP address to send a bootstrap datagram for the
+// seed at HTTP address seed: what the resolver reports, else the seed's host
+// on this node's own gossip port. The fallback only works when every node
+// shares one GOSSIP_PORT, so the resolver matters wherever ports differ.
+func (g *Gossiper) seedGossipAddr(seed string) string {
+	if g.seedResolver != nil {
+		addr, err := g.seedResolver(seed)
+		if err == nil {
+			return addr
+		}
+		slog.Warn("gossip: seed gossip address lookup failed; trying own port", "seed", seed, "port", g.gossipPort, "err", err)
+	}
+	return fmt.Sprintf("%s:%s", gossipHost(seed), g.gossipPort)
 }
 
 // gossipHost extracts the hostname from an address that may or may not include a port.
