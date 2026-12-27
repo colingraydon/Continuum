@@ -8,10 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 func TestDeliverPendingHints_NilHintStore(t *testing.T) {
@@ -20,11 +17,8 @@ func TestDeliverPendingHints_NilHintStore(t *testing.T) {
 }
 
 func TestDeliverPendingHints_NodeNotInMemberList(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withHints(hs))
 
 	hs.Store("unknown-node", hintstore.Hint{
 		Key:    "k",
@@ -41,14 +35,11 @@ func TestDeliverPendingHints_NodeNotInMemberList(t *testing.T) {
 }
 
 func TestDeliverPendingHints_NodeDeadInMemberList(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withHints(hs))
 
-	ml.Add("dead-node", "10.0.0.99")
-	ml.MarkDead("dead-node")
+	h.memberList.Add("dead-node", "10.0.0.99")
+	h.memberList.MarkDead("dead-node")
 
 	hs.Store("dead-node", hintstore.Hint{
 		Key:    "k",
@@ -65,20 +56,13 @@ func TestDeliverPendingHints_NodeDeadInMemberList(t *testing.T) {
 }
 
 func TestDeliverHints_DeletedHint(t *testing.T) {
-	targetRing := ring.NewRing(10)
-	targetML := gossip.NewMemberList("target", "localhost", nil)
-	targetStore := store.New()
-	targetSrv := httptest.NewServer(NewServer(targetRing, targetML, targetStore, HandlerConfig{SelfID: "target", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil))
-	defer targetSrv.Close()
+	targetSrv, _ := startTestNode(t, withSelf("target"), withQuorum(1, 1, 1), withoutRingWiring())
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withHints(hs))
 
 	targetAddr := targetSrv.Listener.Addr().String()
-	ml.Add("target-node", targetAddr)
+	h.memberList.Add("target-node", targetAddr)
 
 	hs.Store("target-node", hintstore.Hint{
 		Key:     "hint-key",
@@ -104,13 +88,10 @@ func TestDeliverHints_ReBuffersUndelivered(t *testing.T) {
 	deadAddr := deadSrv.Listener.Addr().String()
 	deadSrv.Close()
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withHints(hs))
 
-	ml.Add("target-node", deadAddr)
+	h.memberList.Add("target-node", deadAddr)
 
 	originalAt := time.Now().Add(-30 * time.Minute)
 	hs.Store("target-node", hintstore.Hint{
@@ -135,20 +116,13 @@ func TestDeliverHints_ReBuffersUndelivered(t *testing.T) {
 }
 
 func TestDeliverPendingHints_AliveNodeDeliversHints(t *testing.T) {
-	targetRing := ring.NewRing(10)
-	targetML := gossip.NewMemberList("target", "localhost", nil)
-	targetStore := store.New()
-	targetSrv := httptest.NewServer(NewServer(targetRing, targetML, targetStore, HandlerConfig{SelfID: "target", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil))
-	defer targetSrv.Close()
+	targetSrv, _ := startTestNode(t, withSelf("target"), withQuorum(1, 1, 1), withoutRingWiring())
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withHints(hs))
 
 	targetAddr := targetSrv.Listener.Addr().String()
-	ml.Add("target-node", targetAddr)
+	h.memberList.Add("target-node", targetAddr)
 
 	hs.Store("target-node", hintstore.Hint{
 		Key:    "hint-key",
@@ -170,21 +144,15 @@ func TestDeliverHints_DirectNilHintStore(t *testing.T) {
 }
 
 func TestDeliverHints_DirectEmptyHints(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withQuorum(1, 1, 1), withHints(hs))
 	// No hints buffered for this node; Drain returns empty.
 	h.DeliverHints("no-hints-node", "10.0.0.1:8080") // must not panic
 }
 
 func TestDeliverHints_DirectDeliveryError(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withQuorum(1, 1, 1), withHints(hs))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -202,11 +170,8 @@ func TestDeliverHints_DirectDeliveryError(t *testing.T) {
 }
 
 func TestBufferHints_RemainingGoroutine(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withQuorum(1, 1, 1), withHints(hs))
 
 	ch := make(chan replicaResult, 1)
 	ch <- replicaResult{nodeID: "late-node", err: fmt.Errorf("timeout")}

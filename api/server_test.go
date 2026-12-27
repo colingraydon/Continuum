@@ -4,11 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
-
-	"github.com/colingraydon/continuum/internal/gossip"
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 func TestBuildMux(t *testing.T) {
@@ -27,17 +22,7 @@ func TestBuildMux(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	// Arrange
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList("self", "localhost", func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddNode(m.ID, m.Address)
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		}
-	})
-	s := store.New()
-	srv := NewServer(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	srv := BuildMux(newTestHandler(t, withVnodes(50)))
 
 	tests := []struct {
 		name   string

@@ -4,9 +4,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 // fakeResync records the escalations the handler drives.
@@ -38,17 +35,11 @@ func (f *fakeResync) seen() []string {
 
 func newCrossDCHandler(t *testing.T, selfDC string, crossTimeout time.Duration) *Handler {
 	t.Helper()
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	return NewHandler(r, ml, store.New(), HandlerConfig{
-		SelfID:                "self",
-		SelfDC:                selfDC,
-		ReplicationFactor:     3,
-		WriteQuorum:           1,
-		ReadQuorum:            1,
-		ReplicaTimeout:        500 * time.Millisecond,
-		CrossDCReplicaTimeout: crossTimeout,
-	}, nil)
+	return newTestHandler(t, withConfig(func(c *HandlerConfig) {
+		c.SelfDC = selfDC
+		c.ReplicaTimeout = 500 * time.Millisecond
+		c.CrossDCReplicaTimeout = crossTimeout
+	}))
 }
 
 // TestClientForDCUsesWANBudgetAcrossDCs is the fix for the quiet failure that a

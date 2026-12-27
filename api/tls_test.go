@@ -9,11 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/colingraydon/continuum/internal/gossip"
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 func TestNodeScheme(t *testing.T) {
@@ -53,18 +48,11 @@ func TestReplicaWriteOverTLS(t *testing.T) {
 	defer replica.Close()
 	roots := replica.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("self", "localhost", func(m *gossip.Member, status gossip.MemberStatus) {
-		if status == gossip.MemberAlive {
-			r.AddNode(m.ID, m.Address)
-		}
-	})
-	h := NewHandler(r, ml, store.New(), HandlerConfig{
-		SelfID: "self", ReplicationFactor: 2, WriteQuorum: 2, ReadQuorum: 1,
-		ReplicaTimeout: time.Second, TLS: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-	}, nil)
-	ml.Add("self", "localhost:8080")
-	ml.Add("replica1", strings.TrimPrefix(replica.URL, "https://"))
+	h := newTestHandler(t, withQuorum(2, 2, 1), withAliveOnlyWiring(), withConfig(func(c *HandlerConfig) {
+		c.TLS = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}))
+	h.memberList.Add("self", "localhost:8080")
+	h.memberList.Add("replica1", strings.TrimPrefix(replica.URL, "https://"))
 
 	w := httptest.NewRecorder()
 	h.PutKey(w, httptest.NewRequest(http.MethodPut, "/keys/k", bytes.NewBufferString(`{"value":"v"}`)))

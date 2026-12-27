@@ -5,10 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 const (
@@ -26,11 +22,9 @@ func jsonBodyOfSize(n int) string {
 
 func newLimitedMux(t *testing.T) http.Handler {
 	t.Helper()
-	r := ring.NewRing(10)
-	return BuildMux(NewHandler(r, newTestMemberList(r), store.New(), HandlerConfig{
-		SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1,
-		ReplicaTimeout: time.Second, MaxBodyBytes: testMaxBody, MaxInternalBodyBytes: testMaxInternalBody,
-	}, nil))
+	return BuildMux(newTestHandler(t, withConfig(func(c *HandlerConfig) {
+		c.MaxBodyBytes, c.MaxInternalBodyBytes = testMaxBody, testMaxInternalBody
+	})))
 }
 
 var jsonBodyRoutes = []struct {

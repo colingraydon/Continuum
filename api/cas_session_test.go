@@ -8,10 +8,8 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/colingraydon/continuum/internal/paxos"
-	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 )
 
@@ -573,12 +571,10 @@ func sessionReadWithStalePeer(t *testing.T, peerValue string, peerClocks map[str
 	}))
 	t.Cleanup(peerSrv.Close)
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
-	r.AddNode("self", "localhost:8080")
-	r.AddNode("peer", peerSrv.Listener.Addr().String())
+	h := newTestHandler(t)
+	s := h.store
+	h.ring.AddNode("self", "localhost:8080")
+	h.ring.AddNode("peer", peerSrv.Listener.Addr().String())
 	if err := s.Put("sess-key", "stale", store.VectorClockVersion{Clocks: map[string]uint64{"peer": 1}}); err != nil {
 		t.Fatalf("seed put: %v", err)
 	}

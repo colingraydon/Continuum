@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/colingraydon/continuum/internal/hintstore"
-	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 )
 
@@ -61,10 +60,8 @@ func newDegradedClusterHandler(t *testing.T) *Handler {
 	}))
 	t.Cleanup(failSrv.Close)
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	h := newTestHandler(t)
+	r := h.ring
 
 	r.AddNode("self", "localhost:8080")
 	failAddr := failSrv.Listener.Addr().String()
@@ -166,11 +163,9 @@ func TestPutKeySloppyQuorumSkipsUnhealthyAndHints(t *testing.T) {
 	defer okSrv.Close()
 	okAddr := okSrv.Listener.Addr().String()
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	s := store.New()
 	hs := hintstore.New(100, time.Hour)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 3, ReadQuorum: 1, ReplicaTimeout: time.Second}, hs)
+	h := newTestHandler(t, withQuorum(3, 3, 1), withHints(hs))
+	r := h.ring
 
 	r.AddNode("self", "localhost:8080")
 	r.AddNode("healthy1", okAddr)
