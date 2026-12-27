@@ -64,12 +64,16 @@ func warnIfMemoryOnly(dataDir string) {
 }
 
 // mustRecoverStore recovers the store from DATA_DIR (or opens a memory-only
-// one) and registers its block-cache metrics. A recovery failure is fatal.
+// one), reports its WAL to m, and registers its block-cache metrics. A
+// recovery failure is fatal.
 func mustRecoverStore(cfg config, m *metrics.Metrics) (*store.Store, *persistence) {
 	warnIfMemoryOnly(cfg.dataDir)
 	s, persist, err := recoverStore(cfg.dataDir, cfg.selfID, cfg.gcTTL, cfg.memtableMaxBytes, cfg.blockCacheBytes)
 	if err != nil {
 		fatal("persist: recover failed", "err", err)
+	}
+	if persist != nil {
+		persist.w.SetObserver(m)
 	}
 	if err := m.RegisterBlockCache(s.BlockCacheStats); err != nil {
 		fatal("metrics: register block cache failed", "err", err)

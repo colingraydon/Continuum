@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/sstable"
@@ -216,5 +218,41 @@ func TestAntiEntropyEvents(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(m.aeTombstonesGCd); got != 3 {
 		t.Errorf("tombstones purged = %v, want 3", got)
+	}
+}
+
+func TestWALEvents(t *testing.T) {
+	m := mustNew(t)
+
+	m.WALAppended(20)
+	m.WALAppended(30)
+	m.WALFsynced(2, 3*time.Millisecond)
+	m.WALRotated()
+
+	if got := testutil.ToFloat64(m.walAppends); got != 2 {
+		t.Errorf("appends = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(m.walBytes); got != 50 {
+		t.Errorf("bytes = %v, want 50", got)
+	}
+	if got := testutil.ToFloat64(m.walRotations); got != 1 {
+		t.Errorf("rotations = %v, want 1", got)
+	}
+	assertHistogram(t, m.walFsync, 1, 0.003)
+	assertHistogram(t, m.walBatch, 1, 2)
+}
+
+// assertHistogram checks a histogram's sample count and sum.
+func assertHistogram(t *testing.T, h prometheus.Histogram, count uint64, sum float64) {
+	t.Helper()
+	var pb dto.Metric
+	if err := h.Write(&pb); err != nil {
+		t.Fatal(err)
+	}
+	if got := pb.GetHistogram().GetSampleCount(); got != count {
+		t.Errorf("sample count = %d, want %d", got, count)
+	}
+	if got := pb.GetHistogram().GetSampleSum(); got != sum {
+		t.Errorf("sample sum = %v, want %v", got, sum)
 	}
 }

@@ -94,3 +94,37 @@ func TestProcessMetricsReportAntiEntropy(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+// TestProcessMetricsReportStorageInternals writes to a persistent node and
+// checks that the storage engine's series are on /metrics, which proves main
+// wires the store's WAL to the node's registry.
+func TestProcessMetricsReportStorageInternals(t *testing.T) {
+	n := startNode(t, "DATA_DIR="+t.TempDir())
+	n.registerPeer(t, n)
+	if code := n.put(t, "k", "v"); code != http.StatusNoContent {
+		t.Fatalf("PUT: %d", code)
+	}
+
+	body := scrape(t, n)
+
+	assertFamilies(t, body,
+		"continuum_wal_appends_total",
+		"continuum_wal_append_bytes_total",
+		"continuum_wal_fsync_duration_seconds",
+		"continuum_wal_group_commit_records",
+		"continuum_wal_segment_rotations_total",
+	)
+	if strings.Contains(body, "continuum_wal_appends_total 0\n") {
+		t.Error("continuum_wal_appends_total is 0 after a durable PUT")
+	}
+}
+
+// assertFamilies fails t for each metric family missing from a scrape body.
+func assertFamilies(t *testing.T, body string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if !strings.Contains(body, "# TYPE "+name+" ") {
+			t.Errorf("/metrics is missing the %s family", name)
+		}
+	}
+}
