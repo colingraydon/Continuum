@@ -157,10 +157,8 @@ func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[str
 	if !ok {
 		return
 	}
-	sibs := make([]SyncSibling, len(entry.Siblings))
-	for i, sib := range entry.Siblings {
-		sibs[i] = SyncSibling{Value: sib.Value, Deleted: sib.Deleted, Clocks: sib.Version.Clocks}
-	}
+	// Same wire form as anti-entropy, so a lone tombstone keeps its age.
+	sibs := h.syncSiblings(key, entry)
 	for _, n := range after.GetReplicationNodes(key, h.replicationFactor) {
 		m, ok := h.memberList.Get(n.ID)
 		if !ok || m.Status != gossip.MemberAlive {
