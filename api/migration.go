@@ -107,7 +107,7 @@ func (h *Handler) pullRanges(ranges []ring.VnodeRange, done map[uint32]bool) int
 func (h *Handler) pullRangeFromAll(before *ring.Ring, vr ring.VnodeRange) bool {
 	ok := true
 	for _, src := range before.GetReplicationNodesForHash(vr.End, h.replicationFactor) {
-		if err := h.pullVnodeRange(src.Address, vr.End); err != nil {
+		if err := h.pullVnodeRange(src.Address, src.DC, vr.End); err != nil {
 			slog.Warn("migration: pull vnode failed", "vnode", vr.End, "source", src.ID, "err", err)
 			ok = false
 		}
@@ -124,17 +124,18 @@ func (h *Handler) applyEntries(entries map[string][]SyncSibling) {
 
 // pullVnodeRange fetches all keys in the vnode range ending at vnodeHash from
 // srcAddr by iterating all 16 Merkle buckets and merging each entry into the
-// local store via the standard vector clock path.
-func (h *Handler) pullVnodeRange(srcAddr string, vnodeHash uint32) error {
+// local store via the standard vector clock path. srcDC is the source's data
+// center, which picks the timeout budget (see clientForDC).
+func (h *Handler) pullVnodeRange(srcAddr, srcDC string, vnodeHash uint32) error {
 	for b := 0; b < merkle.BucketCount; b++ {
-		keys, err := h.migFetchBucketKeys(srcAddr, vnodeHash, b)
+		keys, err := h.migFetchBucketKeys(srcAddr, srcDC, vnodeHash, b)
 		if err != nil {
 			return fmt.Errorf("bucket %d keys: %w", b, err)
 		}
 		if len(keys) == 0 {
 			continue
 		}
-		entries, err := h.migFetchSyncKeys(srcAddr, keys)
+		entries, err := h.migFetchSyncKeys(srcAddr, srcDC, keys)
 		if err != nil {
 			return fmt.Errorf("bucket %d entries: %w", b, err)
 		}
@@ -143,12 +144,18 @@ func (h *Handler) pullVnodeRange(srcAddr string, vnodeHash uint32) error {
 	return nil
 }
 
-// collectKeyForPush adds the given key's siblings to toPush, keyed by the
-// address of each alive node that owns the key on after, the ring as it will
-// be once this node has left. That set includes the node that inherits this
-// node's slot; the current replica set does not, and at RF=1 it holds no one
-// but this node.
-func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[string]map[string][]SyncSibling) {
+// pushTarget is a node a leave push goes to. dc picks the timeout budget.
+type pushTarget struct {
+	addr string
+	dc   string
+}
+
+// collectKeyForPush adds the given key's siblings to toPush, keyed by each
+// alive node that owns the key on after, the ring as it will be once this
+// node has left. That set includes the node that inherits this node's slot;
+// the current replica set does not, and at RF=1 it holds no one but this
+// node.
+func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[pushTarget]map[string][]SyncSibling) {
 	entry, ok, err := h.store.Get(key)
 	if err != nil {
 		slog.Error("migration: read failed", "key", key, "err", err)
@@ -164,10 +171,11 @@ func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[str
 		if !ok || m.Status != gossip.MemberAlive {
 			continue
 		}
-		if toPush[m.Address] == nil {
-			toPush[m.Address] = make(map[string][]SyncSibling)
+		target := pushTarget{addr: m.Address, dc: n.DC}
+		if toPush[target] == nil {
+			toPush[target] = make(map[string][]SyncSibling)
 		}
-		toPush[m.Address][key] = sibs
+		toPush[target][key] = sibs
 	}
 }
 
@@ -177,7 +185,7 @@ func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[str
 // still on its own ring, so data survives a planned node departure.
 func (h *Handler) PushKeysToSuccessors() {
 	after := h.ring.Without(h.selfID)
-	toPush := make(map[string]map[string][]SyncSibling) // addr → key → siblings
+	toPush := make(map[pushTarget]map[string][]SyncSibling) // target → key → siblings
 	hashes, err := h.store.KeyHashes()
 	if err != nil {
 		slog.Error("migration: push scan failed", "err", err)
@@ -188,9 +196,9 @@ func (h *Handler) PushKeysToSuccessors() {
 	}
 
 	slog.Info("migration: pushing keys to successor nodes", "successors", len(toPush))
-	for addr, entries := range toPush {
-		if err := h.migPushSyncEntries(addr, entries); err != nil {
-			slog.Warn("migration: push failed", "addr", addr, "err", err)
+	for target, entries := range toPush {
+		if err := h.migPushSyncEntries(target.addr, target.dc, entries); err != nil {
+			slog.Warn("migration: push failed", "addr", target.addr, "err", err)
 		}
 	}
 }
@@ -228,9 +236,13 @@ func (h *Handler) CleanupStaleKeys() {
 	}
 }
 
-func (h *Handler) migFetchBucketKeys(addr string, vnodeHash uint32, bucket int) ([]string, error) {
+// The mig* requests below take the peer's DC so a WAN hop gets the cross-DC
+// budget. Bootstrap retries a failed pull until it succeeds, so a WAN source
+// held to the same-DC timeout could keep a joiner bootstrapping forever.
+
+func (h *Handler) migFetchBucketKeys(addr, dc string, vnodeHash uint32, bucket int) ([]string, error) {
 	url := h.nodeURL(addr, fmt.Sprintf("/sync/bucket-keys?vnode=%d&bucket=%d", vnodeHash, bucket))
-	resp, err := h.replicaClient.Get(url)
+	resp, err := h.clientForDC(dc).Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -245,12 +257,12 @@ func (h *Handler) migFetchBucketKeys(addr string, vnodeHash uint32, bucket int) 
 	return result.Keys, nil
 }
 
-func (h *Handler) migFetchSyncKeys(addr string, keys []string) (map[string][]SyncSibling, error) {
+func (h *Handler) migFetchSyncKeys(addr, dc string, keys []string) (map[string][]SyncSibling, error) {
 	body, err := json.Marshal(SyncKeysRequest{Keys: keys})
 	if err != nil {
 		return nil, err
 	}
-	resp, err := h.replicaClient.Post(h.nodeURL(addr, "/sync/keys"), "application/json", bytes.NewReader(body))
+	resp, err := h.clientForDC(dc).Post(h.nodeURL(addr, "/sync/keys"), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -265,12 +277,12 @@ func (h *Handler) migFetchSyncKeys(addr string, keys []string) (map[string][]Syn
 	return result.Entries, nil
 }
 
-func (h *Handler) migPushSyncEntries(addr string, entries map[string][]SyncSibling) error {
+func (h *Handler) migPushSyncEntries(addr, dc string, entries map[string][]SyncSibling) error {
 	body, err := json.Marshal(SyncKeysResponse{Entries: entries})
 	if err != nil {
 		return err
 	}
-	resp, err := h.replicaClient.Post(h.nodeURL(addr, "/sync/push"), "application/json", bytes.NewReader(body))
+	resp, err := h.clientForDC(dc).Post(h.nodeURL(addr, "/sync/push"), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

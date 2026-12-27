@@ -18,7 +18,7 @@ When a new node starts with `SEED_NODES` set, it marks itself as bootstrapping a
 4. The new node waits until it has learned at least one peer. It resends the bootstrap datagram to the seeds every second while it waits, because the first datagram can be lost or answered late. With only itself on the ring, the node would find no one to pull from. If no peer answers within 30 seconds, the node concludes it is the first node and serves standalone.
 5. The new node calls `handler.Bootstrap()`, which identifies its primary vnode ranges from the ring. The sources for each range are the nodes that held it before the join: its replica set on a copy of the ring without the new node. That set includes the old owner, which gives the range up. At RF=1 the old owner is the only copy. For each range and bucket, the node issues `GET /sync/bucket-keys` followed by `POST /sync/keys` to each source, to pull all entries in those ranges. A non-200 reply counts as a failure.
 6. Pulled entries are merged into the local store through the standard vector clock path.
-7. If a pull from any source fails, the node retries that range with backoff (0.5 s, doubling, capped at 10 s) until it succeeds. It stays bootstrapping while it retries, and also if it shuts down before every range is pulled. Peers evict the handed-over ranges when the flag clears, so clearing it early would lose them.
+7. If a pull from any source fails, the node retries that range with backoff (0.5 s, doubling, capped at 10 s) until it succeeds. A source in another DC gets the cross-DC replica timeout, so a WAN round trip does not fail every attempt. It stays bootstrapping while it retries, and also if it shuts down before every range is pulled. Peers evict the handed-over ranges when the flag clears, so clearing it early would lose them.
 8. On completion, the node calls `ml.SetBootstrapping(selfID, false)`, and gossip propagates the state change.
 
 ### Bootstrapping State Machine
@@ -78,7 +78,7 @@ The alternative is a graceful drain without data migration. The node stops accep
 
 Push-on-leave also reduces the anti-entropy catch-up window. The successors receive the keys synchronously during shutdown, so they do not wait up to 30 seconds for the next sync cycle to detect missing keys.
 
-The tradeoff is that shutdown is slower. It blocks until `PushKeysToSuccessors` completes, which involves HTTP requests to all alive successors. If a successor is slow or temporarily unreachable, the shutdown holds until the request times out. The 30-second HTTP drain timeout in `main.go` bounds the worst case.
+The tradeoff is that shutdown is slower. It blocks until `PushKeysToSuccessors` completes, which involves HTTP requests to all alive successors. If a successor is slow or temporarily unreachable, the shutdown holds until the request times out: `REPLICA_TIMEOUT_MS` for a successor in the same DC, the cross-DC replica timeout for one in another DC.
 
 ### Bootstrapping Flag over a Separate Coordinator Registry
 
