@@ -30,6 +30,11 @@ type Metrics struct {
 	aeVnodeSyncs    *prometheus.CounterVec
 	aeKeysPushed    prometheus.Counter
 	aeTombstonesGCd prometheus.Counter
+	walAppends      prometheus.Counter
+	walBytes        prometheus.Counter
+	walFsync        prometheus.Histogram
+	walBatch        prometheus.Histogram
+	walRotations    prometheus.Counter
 }
 
 // New returns Metrics on a fresh registry that also carries the Go runtime
@@ -63,12 +68,35 @@ func New() (*Metrics, error) {
 			Name: "continuum_antientropy_tombstones_purged_total",
 			Help: "Tombstones removed by anti-entropy GC after the tombstone GC window",
 		}),
+		walAppends: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_wal_appends_total",
+			Help: "Records appended to the store's write-ahead log",
+		}),
+		walBytes: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_wal_append_bytes_total",
+			Help: "Bytes appended to the store's write-ahead log, frame headers included",
+		}),
+		walFsync: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "continuum_wal_fsync_duration_seconds",
+			Help:    "Latency of each fsync of the store's write-ahead log; the count is the number of fsyncs",
+			Buckets: prometheus.ExponentialBuckets(0.0001, 2, 15), // 100us to ~1.6s
+		}),
+		walBatch: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "continuum_wal_group_commit_records",
+			Help:    "Records made durable by each fsync of the store's write-ahead log (group-commit batch size)",
+			Buckets: prometheus.ExponentialBuckets(1, 2, 10), // 1 to 512
+		}),
+		walRotations: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_wal_segment_rotations_total",
+			Help: "Segments the store's write-ahead log closed and replaced with a new one",
+		}),
 	}
 	for _, c := range []prometheus.Collector{
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.httpRequests, m.httpDuration, m.ringKeyLookups,
 		m.aeVnodeSyncs, m.aeKeysPushed, m.aeTombstonesGCd,
+		m.walAppends, m.walBytes, m.walFsync, m.walBatch, m.walRotations,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
@@ -97,6 +125,22 @@ func (m *Metrics) VnodeSynced(result string, keysPushed int) {
 // TombstonesPurged records one anti-entropy GC pass. It implements
 // antientropy.Observer.
 func (m *Metrics) TombstonesPurged(n int) { m.aeTombstonesGCd.Add(float64(n)) }
+
+// WALAppended records one WAL record. It implements wal.Observer.
+func (m *Metrics) WALAppended(frameBytes int) {
+	m.walAppends.Inc()
+	m.walBytes.Add(float64(frameBytes))
+}
+
+// WALFsynced records one WAL fsync and the records it covered. It implements
+// wal.Observer.
+func (m *Metrics) WALFsynced(records int, elapsed time.Duration) {
+	m.walFsync.Observe(elapsed.Seconds())
+	m.walBatch.Observe(float64(records))
+}
+
+// WALRotated records one WAL segment rotation. It implements wal.Observer.
+func (m *Metrics) WALRotated() { m.walRotations.Inc() }
 
 // RegisterCluster exposes ring size, membership health and key distribution,
 // read from stats at scrape time. Reading at scrape keeps them current: they

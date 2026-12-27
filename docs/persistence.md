@@ -235,7 +235,7 @@ The v1 plan deferred these. Their status now:
 
 This is a quick reference of what bites as the cluster grows, roughly in order:
 
-- fsync ceiling: ~500-1k writes/sec/node with a per-write fsync. Done: the `Put`/`Delete` hot path now appends under `s.mu`, releases, then batches the fsync via `wal.SyncUpTo` (group commit), so concurrent writers collapse into one flush. This trades a small visibility-before-durability window (the write is acknowledged only after its batched fsync) for far fewer syscalls. `wal.FsyncCount` exposes the batching ratio.
+- fsync ceiling: ~500-1k writes/sec/node with a per-write fsync. Done: the `Put`/`Delete` hot path now appends under `s.mu`, releases, then batches the fsync via `wal.SyncUpTo` (group commit), so concurrent writers collapse into one flush. This trades a small visibility-before-durability window (the write is acknowledged only after its batched fsync) for far fewer syscalls. `continuum_wal_group_commit_records` shows the batch each fsync covers.
 - Single store lock: one `RWMutex` over the memtable still serializes the in-memory merge. Splitting the store into shards (256 by key hash) would remove that, and would also allow parallel WAL replay.
 - Vector clock bloat: every node that ever wrote a key leaves an entry in its clock forever. At 100-node clusters with hot keys, that is real GB of clock overhead. Dotted version vectors (Riak) or timestamp-bounded pruning fix it.
 - WAL replay time: bounded by the memtable size, because a flush deletes the WAL segments it covers. A larger `MEMTABLE_MAX_BYTES` buys fewer flushes at the cost of a longer replay.
@@ -244,6 +244,8 @@ This is a quick reference of what bites as the cluster grows, roughly in order:
 - Bootstrap of a new node: sequential vnode fetch takes hours at 100 GB/node. Parallelize across vnodes and source nodes.
 - Backpressure: put a bounded write queue in front of the WAL appender, and return 503 instead of OOMing when fsync stalls.
 
-### Observability to add alongside the WAL code
+### Observability
 
-`wal_fsync_seconds` (histogram), `wal_bytes_total`, `wal_segment_count`, `snapshot_duration_seconds`, `snapshot_bytes`, `replay_duration_seconds`, `replay_records_total`, `store_keys`, `store_tombstones`, `clock_avg_size` (early warning for clock bloat).
+The store's WAL reports appends and bytes (`continuum_wal_appends_total`, `continuum_wal_append_bytes_total`), each fsync's latency (`continuum_wal_fsync_duration_seconds`), the records each fsync made durable (`continuum_wal_group_commit_records`), and segment rotations (`continuum_wal_segment_rotations_total`). See [Operations](operations.md#prometheus-metrics). The hint log and the paxos acceptor log use the same WAL code but do not report to these series.
+
+Still to add: `wal_segment_count`, `replay_duration_seconds`, `replay_records_total`, `store_keys`, `store_tombstones`, `clock_avg_size` (early warning for clock bloat).

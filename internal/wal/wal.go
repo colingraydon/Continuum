@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/colingraydon/continuum/internal/fsutil"
 )
@@ -80,6 +81,11 @@ type Writer struct {
 	// fsyncCount counts fsync syscalls issued; read via FsyncCount for the
 	// group-commit batching metric. Guarded by mu.
 	fsyncCount uint64
+	// unsynced counts records appended since the last fsync that covered
+	// them: the group-commit batch the next fsync reports. Guarded by mu.
+	unsynced int
+	// obs receives instrumentation events; see SetObserver. Guarded by mu.
+	obs Observer
 
 	// syncMu serializes group-commit leaders so only one fsync runs at a time.
 	// syncedSeq is the highest sequence known durable; syncErr is the result of
@@ -102,7 +108,7 @@ func Open(dir string) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{dir: dir, maxSegmentBytes: DefaultMaxSegmentBytes, nextSeq: 1}
+	w := &Writer{dir: dir, maxSegmentBytes: DefaultMaxSegmentBytes, nextSeq: 1, obs: nopObserver{}}
 	if len(segs) == 0 {
 		if err := w.startSegment(1); err != nil {
 			return nil, err
@@ -168,6 +174,8 @@ func (w *Writer) Append(payload []byte) (uint64, error) {
 	}
 	w.segmentSize += int64(len(frame))
 	w.nextSeq++
+	w.unsynced++
+	w.obs.WALAppended(len(frame))
 	return seq, nil
 }
 
@@ -213,10 +221,13 @@ func (w *Writer) SyncUpTo(target uint64) error {
 	f := w.f
 	gen := w.rotateGen
 	upTo := w.nextSeq - 1
+	batch := w.unsynced
 	w.mu.Unlock()
 
 	// fsync outside w.mu so concurrent appends are not blocked by the flush.
+	start := time.Now()
 	syncErr := f.Sync()
+	elapsed := time.Since(start)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -232,10 +243,15 @@ func (w *Writer) SyncUpTo(target uint64) error {
 		return nil
 	}
 	w.fsyncCount++
+	w.obs.WALFsynced(batch, elapsed)
 	if syncErr != nil {
 		w.syncErr = syncErr
 		return syncErr
 	}
+	// Appends that landed during the fsync stay counted for the next one.
+	// A rotation in that window would have zeroed unsynced, but then
+	// rotateGen changed and the branch above returned.
+	w.unsynced -= batch
 	if upTo > w.syncedSeq {
 		w.syncedSeq = upTo
 	}
@@ -259,8 +275,7 @@ func (w *Writer) Close() error {
 	if w.f == nil {
 		return nil
 	}
-	syncErr := w.f.Sync()
-	w.fsyncCount++
+	syncErr := w.syncActiveLocked()
 	closeErr := w.f.Close()
 	w.f = nil
 	if syncErr != nil {
@@ -350,10 +365,9 @@ func (w *Writer) AdvanceTo(seq uint64) error {
 
 func (w *Writer) rotateLocked(startSeq uint64) error {
 	if w.f != nil {
-		if err := w.f.Sync(); err != nil {
+		if err := w.syncActiveLocked(); err != nil {
 			return fmt.Errorf("wal: sync before rotate: %w", err)
 		}
-		w.fsyncCount++
 		if err := w.f.Close(); err != nil {
 			return fmt.Errorf("wal: close before rotate: %w", err)
 		}
@@ -364,7 +378,21 @@ func (w *Writer) rotateLocked(startSeq uint64) error {
 	// Bump only after the new segment is open: a SyncUpTo whose captured fsync
 	// fails sees an unchanged generation and surfaces the error.
 	w.rotateGen++
+	w.obs.WALRotated()
 	return nil
+}
+
+// syncActiveLocked fsyncs the active segment under w.mu, for rotation and
+// Close, and reports it. On success every appended record is durable.
+func (w *Writer) syncActiveLocked() error {
+	start := time.Now()
+	err := w.f.Sync()
+	w.fsyncCount++
+	w.obs.WALFsynced(w.unsynced, time.Since(start))
+	if err == nil {
+		w.unsynced = 0
+	}
+	return err
 }
 
 func (w *Writer) startSegment(startSeq uint64) error {

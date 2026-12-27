@@ -294,3 +294,8 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_antientropy_vnode_syncs_total` | Counter | Anti-entropy vnode comparisons with a replica, by `result`: `in_sync` (Merkle roots matched), `repaired` (divergent buckets reconciled), `failed` (retried on a later round) |
 | `continuum_antientropy_keys_pushed_total` | Counter | Entries anti-entropy sent to replicas while repairing |
 | `continuum_antientropy_tombstones_purged_total` | Counter | Tombstones removed by GC after the tombstone GC window |
+| `continuum_wal_appends_total` | Counter | Records appended to the store's write-ahead log |
+| `continuum_wal_append_bytes_total` | Counter | Bytes appended to the store's WAL, frame headers included |
+| `continuum_wal_fsync_duration_seconds` | Histogram | Latency of each fsync of the store's WAL. `_count` is the number of fsyncs, including the one before each segment rotation and at close |
+| `continuum_wal_group_commit_records` | Histogram | Records each WAL fsync made durable (the group-commit batch). A mean near 1 under load means writers are not batching |
+| `continuum_wal_segment_rotations_total` | Counter | WAL segments closed and replaced with a new one once the active segment reaches its size limit (64 MiB) |
