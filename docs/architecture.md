@@ -4,46 +4,7 @@
 
 ## System Diagram
 
-```mermaid
-flowchart TD
-    Client([Client])
-
-    subgraph api [api package]
-        HTTP[HTTP Handlers\nread repair / data migration]
-    end
-
-    subgraph internals [internal packages]
-        Ring[Ring\nRBT + vnodes + murmur3]
-        Store[KV Store\nvector clocks + tombstones]
-        WAL[WAL + SSTables\nLSM crash-durable storage]
-        Gossip[Gossip\nUDP membership + failure detection]
-        AE[Anti-Entropy\nMerkle sync + tombstone GC]
-        HH[Hint Store\ndurability buffer]
-        Stats[Stats Aggregator]
-    end
-
-    Client -- HTTP --> HTTP
-
-    HTTP -- route key --> Ring
-    HTTP -- read / write / evict --> Store
-    HTTP -- membership query --> Gossip
-
-    Gossip -- alive / dead transition --> Ring
-    Gossip -- alive transition --> HH
-    Gossip -- bootstrapped transition --> HTTP
-
-    Store -- onUpdate callback --> AE
-    Store -- onEvict callback --> AE
-    Store -- append + fsync per mutation, memtable flush --> WAL
-    WAL -- open tables + replay tail on startup --> Store
-
-    HH -- replay writes on recovery --> HTTP
-    AE -- HTTP sync endpoints --> HTTP
-
-    Ring -- node + vnode counts --> Stats
-    Gossip -- alive / suspect / dead counts --> Stats
-    Stats -- aggregated view --> HTTP
-```
+<figure class="cx-arch-figure" markdown="0"><svg class="cx-arch" viewBox="0 0 770 586" role="img" aria-labelledby="cx-arch-title cx-arch-desc" xmlns="http://www.w3.org/2000/svg"><title id="cx-arch-title">Continuum node architecture</title><desc id="cx-arch-desc">A client calls the HTTP API of any node. The API routes keys with the hash ring, reads and writes the store, which appends to the write-ahead log and flushes to SSTables, and runs CAS rounds through the Paxos acceptor. Gossip keeps membership and updates the ring. Replica calls, gossip, anti-entropy and hint handoff connect each node to its peers. Package names are under internal/, except api.</desc><defs><marker id="cx-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0,1 L9,5 L0,9 z"/></marker></defs><rect class="box client" x="178" y="16" width="220" height="50" rx="9"/><text class="t" x="288" y="38" text-anchor="middle">Client</text><text class="d" x="288" y="56" text-anchor="middle">HTTP(S), optional token</text><rect class="frame" x="12" y="92" width="552" height="478" rx="14"/><text class="k" x="32" y="118">ONE CONTINUUM NODE</text><rect class="api" x="32" y="132" width="512" height="86" rx="10"/><text class="t" x="50" y="160">HTTP API <tspan class="pkg" dx="4">api</tspan></text><text class="d" x="50" y="184">Coordinates each request: quorum fan-out, read repair,</text><text class="d" x="50" y="203">sessions, scans, CAS and migration. Any node, any key.</text><line class="edge" x1="288" y1="66" x2="288" y2="130" marker-end="url(#cx-arr)"/><text class="lbl" x="296" y="102" text-anchor="start">HTTP</text><rect class="box" x="32" y="270" width="156" height="72" rx="9"/><text class="t" x="46" y="294">Store</text><text class="pkg" x="46" y="312">store</text><text class="d" x="46" y="330">memtable · clocks</text><rect class="box" x="32" y="372" width="156" height="72" rx="9"/><text class="t" x="46" y="396">Write-ahead log</text><text class="pkg" x="46" y="414">wal</text><text class="d" x="46" y="432">CRC · group commit</text><rect class="box" x="32" y="474" width="156" height="72" rx="9"/><text class="t" x="46" y="498">SSTables</text><text class="pkg" x="46" y="516">sstable</text><text class="d" x="46" y="534">sorted · bloom filters</text><rect class="box" x="210" y="270" width="156" height="72" rx="9"/><text class="t" x="224" y="294">Hash ring</text><text class="pkg" x="224" y="312">ring</text><text class="d" x="224" y="330">vnodes · zones · DCs</text><rect class="box" x="210" y="372" width="156" height="72" rx="9"/><text class="t" x="224" y="396">Paxos acceptor</text><text class="pkg" x="224" y="414">paxos</text><text class="d" x="224" y="432">per-key CAS ballots</text><rect class="box" x="210" y="474" width="156" height="72" rx="9"/><text class="t" x="224" y="498">Metrics</text><text class="pkg" x="224" y="516">metrics</text><text class="d" x="224" y="534">Prometheus /metrics</text><rect class="box" x="388" y="270" width="156" height="72" rx="9"/><text class="t" x="402" y="294">Gossip</text><text class="pkg" x="402" y="312">gossip</text><text class="d" x="402" y="330">UDP · HMAC</text><rect class="box" x="388" y="372" width="156" height="72" rx="9"/><text class="t" x="402" y="396">Anti-entropy</text><text class="pkg" x="402" y="414">antientropy</text><text class="d" x="402" y="432">Merkle · tombstone GC</text><rect class="box" x="388" y="474" width="156" height="72" rx="9"/><text class="t" x="402" y="498">Hint store</text><text class="pkg" x="402" y="516">hintstore</text><text class="d" x="402" y="534">for down replicas</text><line class="edge" x1="110" y1="220" x2="110" y2="268" marker-end="url(#cx-arr)"/><text class="lbl" x="118" y="255" text-anchor="start">read · write</text><line class="edge" x1="288" y1="220" x2="288" y2="268" marker-end="url(#cx-arr)"/><text class="lbl" x="296" y="255" text-anchor="start">route key</text><line class="edge" x1="466" y1="220" x2="466" y2="268" marker-end="url(#cx-arr)"/><text class="lbl" x="474" y="255" text-anchor="start">hints · CAS</text><line class="edge" x1="110" y1="342" x2="110" y2="370" marker-end="url(#cx-arr)"/><text class="lbl" x="118" y="361" text-anchor="start">append + fsync</text><line class="edge" x1="110" y1="444" x2="110" y2="472" marker-end="url(#cx-arr)"/><text class="lbl" x="118" y="463" text-anchor="start">flush · compact</text><line class="edge" x1="388" y1="306" x2="368" y2="306" marker-end="url(#cx-arr)"/><rect class="peer ghost" x="670" y="142" width="104" height="418" rx="12"/><rect class="peer ghost" x="665" y="137" width="104" height="428" rx="12"/><rect class="peer" x="660" y="132" width="104" height="428" rx="12"/><text class="t" x="674" y="160">Peer nodes</text><text class="d" x="674" y="182">Same layers,</text><text class="d" x="674" y="200">no leader.</text><line class="edge peer-edge" x1="546" y1="175" x2="658" y2="175" marker-end="url(#cx-arr)" marker-start="url(#cx-arr)"/><text class="lbl" x="603" y="167" text-anchor="middle">replica calls</text><line class="edge peer-edge" x1="546" y1="306" x2="658" y2="306" marker-end="url(#cx-arr)" marker-start="url(#cx-arr)"/><text class="lbl" x="603" y="298" text-anchor="middle">UDP gossip</text><line class="edge peer-edge" x1="546" y1="408" x2="658" y2="408" marker-end="url(#cx-arr)" marker-start="url(#cx-arr)"/><text class="lbl" x="603" y="400" text-anchor="middle">Merkle sync</text><line class="edge peer-edge" x1="546" y1="510" x2="658" y2="510" marker-end="url(#cx-arr)" marker-start="url(#cx-arr)"/><text class="lbl" x="603" y="502" text-anchor="middle">hint handoff</text></svg></figure>
 
 ## Layers
 

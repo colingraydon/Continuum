@@ -94,3 +94,34 @@
 .md-search__input { background-color: var(--cx-surface); color: var(--cx-ink); }
 .md-search__input::placeholder,
 .md-search__icon { color: var(--cx-ink-soft); }
+
+/* Architecture diagram (docs/architecture.md): inline SVG drawn with the
+   page tokens, so it follows the light and slate schemes. */
+.md-typeset .cx-arch-figure {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin: 1.6rem 0 2rem;
+  overflow-x: auto;
+}
+.cx-arch {
+  display: block;
+  width: 100%;
+  min-width: 560px;
+  height: auto;
+  font-family: var(--md-text-font-family);
+}
+.cx-arch .frame { fill: none; stroke: var(--cx-border); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.cx-arch .box { fill: var(--cx-bg); stroke: var(--cx-border); stroke-width: 1.2; }
+.cx-arch .client { fill: var(--cx-surface); }
+.cx-arch .api { fill: color-mix(in srgb, var(--cx-accent) 9%, var(--cx-bg)); stroke: var(--cx-accent); stroke-width: 1.2; }
+.cx-arch .peer { fill: var(--cx-surface); stroke: var(--cx-border); stroke-width: 1.2; }
+.cx-arch .ghost { fill: var(--cx-bg); }
+.cx-arch .t { fill: var(--cx-ink); font-size: 15px; font-weight: 600; }
+.cx-arch .pkg { fill: var(--cx-accent); font-family: var(--md-code-font-family); font-size: 12px; font-weight: 400; }
+.cx-arch .d { fill: var(--cx-ink-soft); font-size: 13px; }
+.cx-arch .k { fill: var(--cx-ink-soft); font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; }
+.cx-arch .lbl { fill: var(--cx-ink-soft); font-size: 11.5px; }
+.cx-arch .edge { stroke: var(--cx-ink-soft); stroke-width: 1.3; }
+.cx-arch .peer-edge { stroke: var(--cx-accent); }
+.cx-arch .head { fill: var(--cx-ink-soft); }
