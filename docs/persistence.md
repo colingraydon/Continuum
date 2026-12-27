@@ -15,7 +15,7 @@ Before this work every layer held state in memory only. A graceful single-node r
 | `internal/paxos` | Yes | Acceptor promises and accepts persist to an append-only log in `DATA_DIR/paxos`, fsynced before the acceptor replies. A promise a crash could revoke would let two majorities accept conflicting values. |
 | `internal/gossip` | No | MemberList reconstructs by gossiping with seed nodes. |
 | `internal/ring` | No | Derived from gossip membership + config. |
-| `internal/antientropy` | Yes (snapshot) | Merkle trees snapshot to `merkle.json` at clean shutdown and restore at startup when the WAL sequence matches. Otherwise `rebuild()` repopulates them from `store.KeyHashes()`. |
+| `internal/antientropy` | Yes (snapshot) | Merkle trees snapshot to `merkle.json` at clean shutdown and restore at startup when the WAL sequence matches. Startup deletes the snapshot after reading it, so only a clean shutdown leaves one. Otherwise `rebuild()` repopulates them from `store.KeyHashes()`. |
 
 ## On-disk layout
 
@@ -135,7 +135,7 @@ and the group-commit PR is the natural place to move it off the write path.
 
 ## Shutdown flow
 
-After `FlushHints` and HTTP drain, `finalize()`:
+After the HTTP drain, the key push and the hint flush, `finalize()` runs (the full order is in [Operations](operations.md#shutdown)):
 
 1. `Flush()` the memtable to a final SSTable (truncates covered WAL segments).
 2. Close table readers and the WAL.

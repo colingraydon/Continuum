@@ -56,6 +56,8 @@ On `SIGINT` or `SIGTERM`, after the HTTP server drains, the node calls `PushKeys
 
 The receiving nodes apply the entries through the standard vector clock merge path. A tombstone carries its original write time (`tomb_at`), as it does in anti-entropy, so the new owner keeps the tombstone's GC window instead of starting a new one. After the push, gossip broadcasts this node as dead to the cluster, and successors update their rings.
 
+The push has one known gap ([#191](https://github.com/colingraydon/Continuum/issues/191)). The node has already stopped serving HTTP, but peers still see it alive until the dead notice goes out. So a request that needs every replica (`consistency=all`, or a quorum equal to the replication factor) fails while the push runs.
+
 ## Design Decisions
 
 ### Pull on Join over Push on Join
