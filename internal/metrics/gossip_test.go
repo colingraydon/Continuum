@@ -1,11 +1,6 @@
 package metrics
 
-import (
-	"testing"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
-)
+import "testing"
 
 func TestGossipEvents(t *testing.T) {
 	m := mustNew(t)
@@ -19,25 +14,16 @@ func TestGossipEvents(t *testing.T) {
 	m.SuspectDeclaredDead()
 	m.Refuted()
 
-	for _, c := range []struct {
-		name string
-		got  prometheus.Counter
-		want float64
-	}{
-		{"sent", m.gossipSent, 2},
-		{"received", m.gossipReceived, 1},
-		{"auth drops", m.gossipDropped["auth"], 1},
-		{"parse drops", m.gossipDropped["parse"], 0},
-		{"suspected", m.gossipSuspected, 1},
-		{"suspect to dead", m.gossipDied, 1},
-		{"refuted", m.gossipRefuted, 1},
-	} {
-		if got := testutil.ToFloat64(c.got); got != c.want {
-			t.Errorf("%s = %v, want %v", c.name, got, c.want)
-		}
-	}
-	n, err := testutil.GatherAndCount(m.reg, "continuum_gossip_datagrams_dropped_total")
-	if err != nil || n != 4 {
-		t.Errorf("drop series = %d (%v), want 4", n, err)
+	assertSamples(t, m, map[string]float64{
+		"continuum_gossip_datagrams_sent_total":                    2,
+		"continuum_gossip_datagrams_received_total":                1,
+		`continuum_gossip_datagrams_dropped_total{reason="auth"}`:  1,
+		`continuum_gossip_datagrams_dropped_total{reason="parse"}`: 0,
+		"continuum_gossip_suspicions_total":                        1,
+		"continuum_gossip_suspect_to_dead_total":                   1,
+		"continuum_gossip_refutations_total":                       1,
+	})
+	if n := seriesCount(scrape(t, m), "continuum_gossip_datagrams_dropped_total"); n != 4 {
+		t.Errorf("drop series = %d, want 4", n)
 	}
 }

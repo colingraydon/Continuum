@@ -3,9 +3,6 @@ package metrics
 import (
 	"testing"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestPaxosEvents(t *testing.T) {
@@ -16,31 +13,31 @@ func TestPaxosEvents(t *testing.T) {
 	m.CASFinished("contended")
 	m.CASFinished("bogus") // unknown outcomes are ignored, not new series
 	m.PaxosPhase("prepare", 2*time.Millisecond)
+	m.PaxosPhase("bogus", time.Millisecond)
 	m.InFlightRoundFinished()
 	m.PaxosVote("accept", false)
 	m.PaxosVote("accept", true)
 	m.PaxosVote("accept", true)
+	m.PaxosVote("bogus", true)
 
-	for _, c := range []struct {
-		name string
-		got  prometheus.Counter
-		want float64
-	}{
-		{"committed", m.casOutcomes["committed"], 2},
-		{"contended", m.casOutcomes["contended"], 1},
-		{"in-flight finished", m.paxosInFlight, 1},
-		{"accept granted", m.paxosVotes["accept"][1], 2},
-		{"accept rejected", m.paxosVotes["accept"][0], 1},
-	} {
-		if got := testutil.ToFloat64(c.got); got != c.want {
-			t.Errorf("%s = %v, want %v", c.name, got, c.want)
-		}
-	}
+	assertSamples(t, m, map[string]float64{
+		`continuum_paxos_cas_requests_total{outcome="committed"}`:                2,
+		`continuum_paxos_cas_requests_total{outcome="contended"}`:                1,
+		"continuum_paxos_inflight_rounds_finished_total":                         1,
+		`continuum_paxos_acceptor_votes_total{phase="accept",result="granted"}`:  2,
+		`continuum_paxos_acceptor_votes_total{phase="accept",result="rejected"}`: 1,
+		`continuum_paxos_acceptor_votes_total{phase="prepare",result="granted"}`: 0,
+		`continuum_paxos_phase_duration_seconds_count{phase="prepare"}`:          1,
+		`continuum_paxos_phase_duration_seconds_sum{phase="prepare"}`:            0.002,
+		`continuum_paxos_phase_duration_seconds_count{phase="commit"}`:           0,
+	})
 	// Every fixed outcome is exported from the start, so rate() works before
 	// the first event; the unknown one added nothing.
-	n, err := testutil.GatherAndCount(m.reg, "continuum_paxos_cas_requests_total")
-	if err != nil || n != 5 {
-		t.Errorf("cas series = %d (%v), want 5", n, err)
+	body := scrape(t, m)
+	if n := seriesCount(body, "continuum_paxos_cas_requests_total"); n != 5 {
+		t.Errorf("cas series = %d, want 5", n)
 	}
-	assertHistogram(t, m.paxosPhases["prepare"].(prometheus.Histogram), 1, 0.002)
+	if n := seriesCount(body, "continuum_paxos_phase_duration_seconds_count"); n != 3 {
+		t.Errorf("phase series = %d, want 3", n)
+	}
 }
