@@ -299,3 +299,10 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_wal_fsync_duration_seconds` | Histogram | Latency of each fsync of the store's WAL. `_count` is the number of fsyncs, including the one before each segment rotation and at close |
 | `continuum_wal_group_commit_records` | Histogram | Records each WAL fsync made durable (the group-commit batch). A mean near 1 under load means writers are not batching |
 | `continuum_wal_segment_rotations_total` | Counter | WAL segments closed and replaced with a new one once the active segment reaches its size limit (64 MiB) |
+| `continuum_flush_duration_seconds` | Histogram | Time to write each memtable flush to an SSTable and install it in the manifest. `_count` is the number of flushes |
+| `continuum_flush_bytes_total` | Counter | SSTable bytes written by memtable flushes |
+| `continuum_compaction_duration_seconds` | Histogram | Time for each finished compaction round. `_count` is the number of rounds |
+| `continuum_compaction_tables_in_total` | Counter | SSTables merged away by compaction |
+| `continuum_compaction_tables_out_total` | Counter | SSTables compaction wrote (one per round, or none when every entry was dropped) |
+| `continuum_compaction_tombstones_dropped_total` | Counter | Aged tombstones compaction removed at the bottom of the LSM |
+| `continuum_store_tables` | Gauge | SSTables currently attached to the store. A count that keeps climbing means compaction is falling behind flushes |

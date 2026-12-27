@@ -129,6 +129,7 @@ type Store struct {
 	compacting  bool
 	compaction  compactionPolicy
 	blockCache  *sstable.Cache // shared across all table readers; nil = uncached
+	observer    Observer       // flush and compaction events; see SetObserver
 	// tablesRW guards table-reader lifetime. Lock-free reads (Get, KeyHashes)
 	// hold it shared while reading from table files outside s.mu; compaction
 	// takes it exclusively before closing retired readers, so a closed reader
@@ -142,6 +143,7 @@ func New() *Store {
 		mem:         newMemtable(),
 		nextFileNum: 1,
 		compaction:  defaultCompactionPolicy(),
+		observer:    nopObserver{},
 	}
 }
 

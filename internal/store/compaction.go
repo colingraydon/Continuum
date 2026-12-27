@@ -58,6 +58,7 @@ func (s *Store) SetCompactionPolicy(minThreshold, maxThreshold int, sizeRatio fl
 // GC window: at the bottom of the LSM, tombstones older than it and evict
 // markers are dropped entirely.
 func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
+	start := time.Now()
 	s.mu.Lock()
 	if s.flushDir == "" || s.compacting || s.flushing {
 		s.mu.Unlock()
@@ -68,6 +69,7 @@ func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
 	dir := s.flushDir
 	policy := s.compaction
 	cache := s.blockCache
+	obs := s.observer
 	s.mu.Unlock()
 	defer s.clearCompacting()
 
@@ -78,12 +80,12 @@ func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	start, count := selectCompaction(tables, sizes, policy)
+	first, count := selectCompaction(tables, sizes, policy)
 	if count < 2 {
 		return false, nil
 	}
-	sources := tables[start : start+count]
-	bottom := start+count == len(tables)
+	sources := tables[first : first+count]
+	bottom := first+count == len(tables)
 
 	s.mu.Lock()
 	fileNum := s.nextFileNum
@@ -101,6 +103,11 @@ func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
 	// from the store must be removed from the anti-entropy Merkle trees, which
 	// are maintained incrementally and would otherwise keep stale entries.
 	s.notifyCompacted(res.dropped)
+	tablesOut := 0
+	if res.created {
+		tablesOut = 1
+	}
+	obs.Compacted(len(sources), tablesOut, res.tombstonesDropped, time.Since(start))
 	return true, nil
 }
 
@@ -194,6 +201,9 @@ type mergeResult struct {
 	table   liveTable
 	created bool
 	dropped []string
+	// tombstonesDropped counts the aged tombstones among dropped; the rest
+	// are evict markers.
+	tombstonesDropped int
 }
 
 // mergeTables merges sources (newest first) into a single SSTable named by
@@ -208,7 +218,7 @@ func mergeTables(dir string, fileNum uint64, sources []liveTable, bottom bool, g
 	if err != nil {
 		return mergeResult{}, fmt.Errorf("store: create compaction tmp: %w", err)
 	}
-	count, dropped, err := mergeInto(sstable.NewWriter(f, sstable.Options{}), sources, bottom, gcCutoff)
+	ms, err := mergeInto(sstable.NewWriter(f, sstable.Options{}), sources, bottom, gcCutoff)
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
@@ -223,9 +233,9 @@ func mergeTables(dir string, fileNum uint64, sources []liveTable, bottom bool, g
 		_ = os.Remove(tmpPath)
 		return mergeResult{}, fmt.Errorf("store: close compaction: %w", err)
 	}
-	if count == 0 {
+	if ms.written == 0 {
 		_ = os.Remove(tmpPath)
-		return mergeResult{dropped: dropped}, nil
+		return mergeResult{dropped: ms.dropped, tombstonesDropped: ms.tombstones}, nil
 	}
 	finalPath := filepath.Join(dir, name)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
@@ -239,42 +249,51 @@ func mergeTables(dir string, fileNum uint64, sources []liveTable, bottom bool, g
 	if err != nil {
 		return mergeResult{}, err
 	}
-	return mergeResult{table: liveTable{r: r, file: name}, created: true, dropped: dropped}, nil
+	return mergeResult{table: liveTable{r: r, file: name}, created: true, dropped: ms.dropped, tombstonesDropped: ms.tombstones}, nil
+}
+
+// mergeStats is what mergeInto wrote and dropped.
+type mergeStats struct {
+	written    int
+	dropped    []string // keys dropped at the bottom
+	tombstones int      // how many of dropped were aged tombstones
 }
 
 // mergeInto performs a k-way merge across sources (newest first), writing each
 // distinct key once with the value from the newest source holding it. Returns
 // the number of entries written and the keys dropped at the bottom (evict
 // markers and aged tombstones) so the caller can reconcile derived state.
-func mergeInto(w *sstable.Writer, sources []liveTable, bottom bool, gcCutoff time.Time) (int, []string, error) {
+func mergeInto(w *sstable.Writer, sources []liveTable, bottom bool, gcCutoff time.Time) (mergeStats, error) {
 	m := newKwayMerge(sources)
-	count := 0
-	var dropped []string
+	var ms mergeStats
 	for {
 		key, val, ok := m.next()
 		if !ok {
 			break
 		}
-		keep, err := keepAtBottom(val, bottom, gcCutoff)
+		keep, tombstone, err := keepAtBottom(val, bottom, gcCutoff)
 		if err != nil {
-			return 0, nil, err
+			return mergeStats{}, err
 		}
 		if !keep {
-			dropped = append(dropped, string(key))
+			ms.dropped = append(ms.dropped, string(key))
+			if tombstone {
+				ms.tombstones++
+			}
 			continue
 		}
 		if err := w.Add(key, val); err != nil {
-			return 0, nil, fmt.Errorf("store: compaction add %q: %w", key, err)
+			return mergeStats{}, fmt.Errorf("store: compaction add %q: %w", key, err)
 		}
-		count++
+		ms.written++
 	}
 	if err := m.err(); err != nil {
-		return 0, nil, err
+		return mergeStats{}, err
 	}
 	if err := w.Finish(); err != nil {
-		return 0, nil, fmt.Errorf("store: compaction finish: %w", err)
+		return mergeStats{}, fmt.Errorf("store: compaction finish: %w", err)
 	}
-	return count, dropped, nil
+	return ms, nil
 }
 
 // kwayMerge merges several sorted table iterators into one ascending key
@@ -346,35 +365,36 @@ func (m *kwayMerge) err() error {
 
 // keepAtBottom reports whether an entry survives the merge. Off the bottom of
 // the LSM everything is kept; at the bottom, evict markers and aged tombstones
-// are dropped (see droppableAtBottom).
-func keepAtBottom(val []byte, bottom bool, gcCutoff time.Time) (bool, error) {
+// are dropped (see droppableAtBottom). tombstone reports a dropped tombstone.
+func keepAtBottom(val []byte, bottom bool, gcCutoff time.Time) (keep, tombstone bool, err error) {
 	if !bottom {
-		return true, nil
+		return true, false, nil
 	}
-	drop, err := droppableAtBottom(val, gcCutoff)
-	return !drop, err
+	drop, tombstone, err := droppableAtBottom(val, gcCutoff)
+	return !drop, tombstone, err
 }
 
 // droppableAtBottom reports whether a value can be discarded when its key
 // reaches the bottom of the LSM (no older table below). Evict markers and
 // uncontested tombstones past the GC window are dropped; everything else,
 // including unexpired or contested tombstones, is kept so reads and
-// anti-entropy still observe the delete.
-func droppableAtBottom(val []byte, gcCutoff time.Time) (bool, error) {
+// anti-entropy still observe the delete. tombstone is true when the dropped
+// value is an aged tombstone rather than an evict marker.
+func droppableAtBottom(val []byte, gcCutoff time.Time) (drop, tombstone bool, err error) {
 	if len(val) > 0 && val[0] == tableKindEvict {
-		return true, nil
+		return true, false, nil
 	}
 	e, evicted, tombAt, hasTomb, err := decodeTableEntryFull(val)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if evicted {
-		return true, nil
+		return true, false, nil
 	}
 	if len(e.Siblings) == 1 && e.Siblings[0].Deleted && hasTomb && tombAt.Before(gcCutoff) {
-		return true, nil
+		return true, true, nil
 	}
-	return false, nil
+	return false, false, nil
 }
 
 // commitCompaction installs the merged table in place of its sources: it

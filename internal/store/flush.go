@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/colingraydon/continuum/internal/sstable"
 )
@@ -65,18 +66,21 @@ func (s *Store) flushIfNeeded() {
 // failed flush leaves the frozen memtable in place for retry, and the WAL is
 // only truncated after the table is durably on disk and named in the manifest.
 func (s *Store) flush(force bool) error {
+	start := time.Now()
 	frozen, dir, fileNum, ok := s.beginFlush(force)
 	if !ok {
 		return nil
 	}
 	s.mu.RLock()
 	cache := s.blockCache
+	obs := s.observer
 	s.mu.RUnlock()
 	reader, writeErr := writeTable(dir, fileNum, frozen, cache)
 	w, err := s.finishFlush(reader, writeErr, fileNum, frozen, dir)
 	if err != nil {
 		return err
 	}
+	obs.Flushed(tableFileSize(dir, fileNum), time.Since(start))
 	if w != nil {
 		if err := w.TruncateThrough(frozen.seq); err != nil {
 			// The table is durable; stale WAL segments only cost replay time.
@@ -384,6 +388,16 @@ func tableNumFromName(name string) (uint64, error) {
 		return 0, fmt.Errorf("store: bad table name %q: %w", name, err)
 	}
 	return num, nil
+}
+
+// tableFileSize returns the on-disk size of table fileNum in dir, or 0 if it
+// cannot be read (it only feeds a metric).
+func tableFileSize(dir string, fileNum uint64) int64 {
+	fi, err := os.Stat(filepath.Join(dir, tableName(fileNum)))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
 }
 
 func fsyncDir(path string) error {
