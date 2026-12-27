@@ -69,7 +69,7 @@ The table is static config and must be identical on every node. That keeps place
 
 Setting the table also unlocks the `local_one` and `local_quorum` per-request consistency levels. They count acknowledgements only within the coordinator's own DC, so they keep serving through a remote-DC outage. Both require this variable plus a matching `SELF_DC`. Without them, they return 400. See [multi-DC](multi-dc.md) and the [API reference](api.md).
 
-`DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node whose last clean shutdown is older than `GCTTL` (24 h by default, `TOMBSTONE_GC_TTL_MS`) discards its local data and re-bootstraps from peers. That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
+`DATA_DIR` enables crash-durable persistence. The node appends every `PUT`/`DELETE`/`EVICT`/`GC` to a write-ahead log and fsyncs it before it updates the in-memory store. When the memtable exceeds `MEMTABLE_MAX_BYTES`, the node flushes it to an immutable SSTable and deletes the covered WAL segments. A final flush runs on graceful shutdown. On restart, the node opens its SSTables and replays the WAL tail before it joins gossip. A node that was down longer than `GCTTL` (24 h by default, `TOMBSTONE_GC_TTL_MS`), minus a small margin, discards its local data and re-bootstraps from peers (see [Shutdown](#shutdown)). That way the cluster cannot resurrect tombstones that other replicas have already purged. Pre-LSM data dirs (snapshot-based) are migrated to an SSTable automatically on first startup. See [docs/persistence.md](persistence.md) and [docs/sstable.md](sstable.md) for formats and recovery flow.
 
 ## Logs
 
@@ -223,13 +223,17 @@ rate(continuum_gossip_datagrams_dropped_total[5m])
 Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
 1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged. A write that met its quorum may still be waiting on a slower replica, so the node also waits, for at most one replica timeout, until those writes have stored a hint for each replica that failed.
-2. Pushes all locally-held keys to alive successor nodes.
-3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3.
+2. Pushes every local key to the alive nodes that replicate it once this node is gone: its replica set on the ring without this node, which includes the node that takes over this node's slot. See [Data migration](data-migration.md#leave-push-based-migration).
+3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3. It bumps its heartbeat with the dead mark, so peers take the notice over the entry they already hold.
 4. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
-5. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
-6. Stops the gossip transport.
+5. Waits for a running compaction to finish, if `DATA_DIR` is set.
+6. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
+7. Closes the paxos acceptor log. With `DATA_DIR` set, it then writes the Merkle tree snapshot (`merkle.json`), so the next clean start skips the full store scan. See [Anti-entropy](antientropy.md#tree-snapshots-on-clean-shutdown).
+8. Stops the gossip transport.
 
 The push in step 2 and the flush in step 4 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
+
+Known gap ([#191](https://github.com/colingraydon/Continuum/issues/191)): during the push in step 2 the node already refuses HTTP, but gossip still shows it alive until step 3. Coordinators still count it as a replica, so a request that needs every replica (`consistency=all`, or a quorum equal to the replication factor) fails for the length of the push.
 
 The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a margin of `GCTTL`/24 (23 hours at the default), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
 

@@ -144,6 +144,8 @@ rack neighbour. So healthy remote replicas timed out as a matter of course, and
 their writes were buffered as hints and retried later. That paid the WAN twice
 to deliver what waiting a little longer would have delivered once. The budget
 applies only between two DC-labeled nodes. An unlabeled cluster is unchanged.
+Join pulls and leave pushes to a peer in another DC use the same budget (see
+[Data migration](data-migration.md)).
 
 ### Anti-entropy pays the WAN less often
 
