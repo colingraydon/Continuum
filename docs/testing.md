@@ -155,7 +155,9 @@ without the tag, they are invisible to normal builds, vet, and lint runs.
 
 Every push and PR to `main` runs these jobs (see `.github/workflows/ci.yml`):
 
-- test: `go vet` + `go test` with coverage uploaded to Codecov
+- test: `go vet` + `go test` with coverage uploaded to Codecov, then `make
+  conformance`, which parses `GET /metrics` with Prometheus's own text parser
+  and checks it against the golden files in `internal/metrics/testdata`
 - e2e-integration: layer 4
 - fault-injection: layer 5
 - simulation: layer 6, run twice with a wider seed sweep

@@ -152,7 +152,11 @@ This sends 1,000 random PUT requests to the specified node.
 
 ## Prometheus Metrics
 
-Each node exposes its metrics at `GET /metrics` on its HTTP port. They live on a registry the node owns (`internal/metrics`), which also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors. The ring, membership and block cache gauges are read when Prometheus scrapes, so they are current whether or not anyone calls `GET /stats`.
+Each node exposes its metrics at `GET /metrics` on its HTTP port, in the Prometheus text format (version 0.0.4). The response is gzip-compressed when the scraper sends `Accept-Encoding: gzip`, as a Prometheus server does. Any Prometheus server, and Grafana through it, can scrape the endpoint.
+
+The metrics live on a registry the node owns (`internal/metrics`). The registry, the exporter and the collectors use only the Go standard library. The node does not depend on the Prometheus Go client. The registry also carries the standard Go runtime (`go_*`) and process (`process_*`) families, with the same names, labels and HELP text as the Prometheus Go client's default collectors. On Linux, which the Docker image runs, all nine `process_*` families are exported. A darwin build exports five of them. It leaves out `process_resident_memory_bytes`, `process_virtual_memory_bytes` and the two `process_network_*` counters, which the standard library cannot read there. The ring, membership and block cache gauges are read when Prometheus scrapes, so they are current whether or not anyone calls `GET /stats`.
+
+`internal/metrics/testdata/families.golden` and `process_linux.golden` list every family the endpoint serves, with its type, HELP text, label names and buckets. A test fails if the endpoint drifts from them, and `make conformance` parses the endpoint with Prometheus's own text parser and checks it against the same files.
 
 | Metric | Type | Description |
 | ------ | ---- | ----------- |

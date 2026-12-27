@@ -35,7 +35,7 @@ type node struct {
 	server         *http.Server
 	compactionDone chan struct{}
 	merklePath     string
-	// metrics is the node's Prometheus registry and the handler's Observer.
+	// metrics is the node's metrics registry (served on GET /metrics) and the handler's Observer.
 	metrics *metrics.Metrics
 }
 

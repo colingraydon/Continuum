@@ -26,6 +26,7 @@ Common targets (full list in [`docs/operations.md`](docs/operations.md)):
 | ------ | ------------ |
 | `make test` | Unit + integration tests |
 | `make test-race` | Same, under the race detector |
+| `make conformance` | Parse `GET /metrics` with Prometheus's text parser and compare it with the golden files (its own module) |
 | `make lint` | `golangci-lint` |
 | `make vulncheck` | `govulncheck` over the module and the toolchain's standard library |
 | `make workflow-lint` | `actionlint` over `.github/workflows` |
