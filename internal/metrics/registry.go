@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // kind is a family's exposition TYPE.
@@ -125,7 +126,7 @@ type counter struct{ v atomic.Uint64 }
 func (c *counter) inc() { c.v.Add(1) }
 
 // add adds n. Counters only go up, so a negative n is ignored.
-func (c *counter) add(n int) {
+func (c *counter) add(n int64) {
 	if n > 0 {
 		c.v.Add(uint64(n))
 	}
@@ -143,6 +144,28 @@ func counterFamily(d desc, c *counter) collector {
 func valueFamily(d desc, k kind, fn func() float64) collector {
 	return collector{names: []string{d.name}, collect: func(add func(family)) {
 		add(family{name: d.name, help: d.help, kind: k, samples: []sample{{value: fn()}}})
+	}}
+}
+
+// scrapeValue is one unlabelled value of a snapshot collector.
+type scrapeValue struct {
+	desc
+	kind  kind
+	value float64
+}
+
+// snapshotCollector exports up to one sample for each family in descs, all
+// from one call to read per scrape, so the values are consistent with each
+// other. read leaves out a value it cannot get.
+func snapshotCollector(descs []desc, read func() []scrapeValue) collector {
+	names := make([]string, len(descs))
+	for i, d := range descs {
+		names[i] = d.name
+	}
+	return collector{names: names, collect: func(add func(family)) {
+		for _, v := range read() {
+			add(family{name: v.name, help: v.help, kind: v.kind, samples: []sample{{value: v.value}}})
+		}
 	}}
 }
 
@@ -182,30 +205,52 @@ func formatFloat(f float64) string {
 // time, so a scrape can never see a bucket above +Inf. _sum is a separate
 // word and can trail the buckets by an in-flight observation, which rate()
 // does not notice.
+//
+// A duration is summed as integer nanoseconds, which an atomic add does in
+// one step; any other value is summed as float64 bits with a compare-and-swap
+// loop, which retries under contention. The per-request latency histogram is
+// the hot one, so it takes the first path.
 type histogram struct {
-	upper   []float64       // bucket upper bounds, ascending, +Inf excluded
-	counts  []atomic.Uint64 // per bucket, not cumulative; the last is above every bound
-	sumBits atomic.Uint64   // float64 bits of the sum of observations
+	upper    []float64       // bucket upper bounds, ascending, +Inf excluded
+	counts   []atomic.Uint64 // per bucket, not cumulative; the last is above every bound
+	sumBits  atomic.Uint64   // float64 bits of the sum of observe values
+	sumNanos atomic.Int64    // sum of observeDuration values
 }
 
 func newHistogram(upper []float64) *histogram {
 	return &histogram{upper: upper, counts: make([]atomic.Uint64, len(upper)+1)}
 }
 
-// observe records v. A linear scan beats a binary search at these bucket
-// counts, and neither allocates.
-func (h *histogram) observe(v float64) {
+// bucket returns the index of the bucket v falls in. A linear scan beats a
+// binary search at these bucket counts, and neither allocates.
+func (h *histogram) bucket(v float64) int {
 	i := 0
 	for i < len(h.upper) && v > h.upper[i] {
 		i++
 	}
-	h.counts[i].Add(1)
+	return i
+}
+
+// observe records v.
+func (h *histogram) observe(v float64) {
+	h.counts[h.bucket(v)].Add(1)
 	for {
 		old := h.sumBits.Load()
 		if h.sumBits.CompareAndSwap(old, math.Float64bits(math.Float64frombits(old)+v)) {
 			return
 		}
 	}
+}
+
+// observeDuration records d, in seconds.
+func (h *histogram) observeDuration(d time.Duration) {
+	h.counts[h.bucket(d.Seconds())].Add(1)
+	h.sumNanos.Add(int64(d))
+}
+
+// sum returns the sum of every observation, in the unit of the bounds.
+func (h *histogram) sum() float64 {
+	return math.Float64frombits(h.sumBits.Load()) + time.Duration(h.sumNanos.Load()).Seconds()
 }
 
 // samples returns the _bucket, _sum and _count lines for one series. le is
@@ -220,7 +265,7 @@ func (h *histogram) samples(labels []label) []sample {
 	cum += h.counts[len(h.upper)].Load()
 	return append(out,
 		sample{suffix: "_bucket", labels: withLabel(labels, "le", "+Inf"), value: float64(cum)},
-		sample{suffix: "_sum", labels: labels, value: math.Float64frombits(h.sumBits.Load())},
+		sample{suffix: "_sum", labels: labels, value: h.sum()},
 		sample{suffix: "_count", labels: labels, value: float64(cum)},
 	)
 }

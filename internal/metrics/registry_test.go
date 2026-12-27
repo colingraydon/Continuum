@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRegistry_RejectsDuplicateNames(t *testing.T) {
@@ -81,6 +82,19 @@ func TestHistogram_Samples(t *testing.T) {
 		}
 		if s.suffix != w.suffix || s.value != w.value || !slices.Equal(s.labels, wantLabels) {
 			t.Errorf("sample %d = %+v, want %s %v %v", i, s, w.suffix, wantLabels, w.value)
+		}
+	}
+}
+
+func TestHistogram_ObserveDuration(t *testing.T) {
+	h := newHistogram([]float64{0.005, 0.01})
+	h.observeDuration(5 * time.Millisecond) // on the bound
+	h.observeDuration(7 * time.Millisecond)
+	h.observeDuration(time.Second)
+	s := h.samples(nil)
+	for i, want := range []float64{1, 2, 3, 1.012, 3} {
+		if s[i].value != want {
+			t.Errorf("%s%v = %v, want %v", s[i].suffix, s[i].labels, s[i].value, want)
 		}
 	}
 }

@@ -6,8 +6,8 @@ import (
 )
 
 // samplesByName indexes process samples by family name.
-func samplesByName(ss []processSample) map[string]processSample {
-	m := make(map[string]processSample, len(ss))
+func samplesByName(ss []scrapeValue) map[string]scrapeValue {
+	m := make(map[string]scrapeValue, len(ss))
 	for _, s := range ss {
 		m[s.name] = s
 	}
@@ -20,7 +20,7 @@ func TestProcFS_ReadsFixture(t *testing.T) {
 	p := procFS{root: "testdata/proc", pageSize: 4096}
 	got := samplesByName(p.read())
 
-	for _, w := range []processSample{
+	for _, w := range []scrapeValue{
 		{descCPU, kindCounter, 4},                   // (250 + 150) / USER_HZ
 		{descVSize, kindGauge, 104857600},           // field 23
 		{descRSS, kindGauge, 2560 * 4096},           // pages times the page size

@@ -16,24 +16,6 @@ var (
 	descNetTx     = desc{"process_network_transmit_bytes_total", "Number of bytes sent by the process over the network."}
 )
 
-// processSample is one process_* value.
-type processSample struct {
-	desc
-	kind  kind
-	value float64
-}
-
-// processCollector exports the families in descs, each with the value read
-// returns at scrape time. A value read cannot get is left out of that
-// scrape, as client_golang did, rather than failing the whole scrape.
-func processCollector(descs []desc, read func() []processSample) collector {
-	names := make([]string, len(descs))
-	for i, d := range descs {
-		names[i] = d.name
-	}
-	return collector{names: names, collect: func(add func(family)) {
-		for _, s := range read() {
-			add(family{name: s.name, help: s.help, kind: s.kind, samples: []sample{{value: s.value}}})
-		}
-	}}
-}
+// The process collectors are snapshotCollectors: a value one cannot read is
+// left out of that scrape, as client_golang did, rather than failing the
+// whole scrape.

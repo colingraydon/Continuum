@@ -158,9 +158,9 @@ func (p procFS) path(elem ...string) string {
 
 // read returns every process value it can get. Each source file is read on
 // its own, so one that fails drops only the values that come from it.
-func (p procFS) read() []processSample {
-	var out []processSample
-	add := func(d desc, k kind, v float64) { out = append(out, processSample{d, k, v}) }
+func (p procFS) read() []scrapeValue {
+	var out []scrapeValue
+	add := func(d desc, k kind, v float64) { out = append(out, scrapeValue{d, k, v}) }
 	p.readStat(add)
 	if n, err := countFDs(p.path("self", "fd"), p.realProc); err == nil {
 		add(descOpenFDs, kindGauge, n)

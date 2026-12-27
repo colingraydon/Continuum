@@ -1,4 +1,4 @@
-.PHONY: build run test test-race e2e e2e-integration fault sim sim-race fuzz bench bench-ci bench-report lint workflow-lint vulncheck patch-coverage spec spec-trace docker clean
+.PHONY: build run test test-race conformance e2e e2e-integration fault sim sim-race fuzz bench bench-ci bench-report lint workflow-lint vulncheck patch-coverage spec spec-trace docker clean
 
 build:
 	go build -o bin/continuum ./cmd/continuum
@@ -14,6 +14,12 @@ test-race:
 
 e2e:
 	go test -v ./api/... -run E2E
+
+# Parse GET /metrics with Prometheus's own text parser and compare it with the
+# golden files. It is a separate module so the parser never enters the node's
+# go.mod.
+conformance:
+	go -C internal/metrics/conformance test -count=1 ./...
 
 e2e-integration:
 	go test -v -tags e2e -timeout 120s ./tests/e2e/...

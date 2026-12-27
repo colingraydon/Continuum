@@ -26,6 +26,11 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -v -coverprofile=coverage.out -covermode=atomic ./...
+      # GET /metrics parsed by Prometheus's own parser and compared with the
+      # golden files. Its own module keeps the parser out of go.mod, so
+      # `./...` above does not reach it.
+      - name: Metrics conformance (expfmt)
+        run: make conformance
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

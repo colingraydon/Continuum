@@ -22,12 +22,12 @@ var darwinDescs = []desc{descCPU, descOpenFDs, descMaxFDs, descMaxVSize, descSta
 var processStart = float64(time.Now().Unix())
 
 func newProcessCollector() collector {
-	return processCollector(darwinDescs, readDarwinProcess)
+	return snapshotCollector(darwinDescs, readDarwinProcess)
 }
 
-func readDarwinProcess() []processSample {
-	var out []processSample
-	add := func(d desc, k kind, v float64) { out = append(out, processSample{d, k, v}) }
+func readDarwinProcess() []scrapeValue {
+	var out []scrapeValue
+	add := func(d desc, k kind, v float64) { out = append(out, scrapeValue{d, k, v}) }
 	var ru syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &ru) == nil {
 		add(descCPU, kindCounter, time.Duration(ru.Utime.Nano()+ru.Stime.Nano()).Seconds())
