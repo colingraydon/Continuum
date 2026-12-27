@@ -16,6 +16,8 @@ Each physical node is represented as multiple virtual nodes (vnodes) distributed
 
 More vnodes per node means a smoother key distribution and less imbalance when a node is added or removed. With 150 vnodes per node in a 3-node cluster, each node owns roughly 150 out of 450 ring positions. When a fourth node joins, it claims roughly 112 positions from its neighbors. That redistributes about 25% of the key space, compared to 33% if there were only 3 positions.
 
+Two vnodes can hash to the same point. When they do, the node with the lowest ID owns the point, and the other claimants wait in a shadow list. When the owner leaves, the lowest waiting claimant takes the point over. Removing a node removes only its own claims. So ownership depends only on membership, never on the order in which nodes joined, and every node computes the same ring.
+
 ### Key Lookup
 
 ```
@@ -40,7 +42,7 @@ A node with `SELF_WEIGHT=2.0` gets twice as many vnodes as a default node and ha
 
 ### Replication Node Walk
 
-`GetReplicationNodes(key, n)` returns N distinct physical nodes clockwise from a key's ring position. It walks forward through vnodes and collects physical nodes. It skips vnodes that belong to nodes it already collected, and it keeps going until it finds N distinct nodes or exhausts the ring.
+`GetReplicationNodes(key, n)` returns N distinct physical nodes clockwise from a key's ring position. It walks forward through vnodes and collects physical nodes. It skips vnodes that belong to nodes it already collected, and it keeps going until it finds N distinct nodes or has gone once around the ring.
 
 When nodes carry zones (see below), the walk is zone-aware. It passes over a node whose zone is already represented in the set, as long as unvisited nodes might still bring new zones. The walk always takes the first clockwise owner, so zones never change the primary for a key. If the walk exhausts every node before the set fills (fewer zones than replicas), the passed-over nodes take the remaining slots in ring order. So the replica set never shrinks below `min(n, nodeCount)`.
 
@@ -62,7 +64,7 @@ Nodes carry a data-center label (`SELF_DC`, via `AddZonedNodeDC`). The data cent
 
 Two properties fall out of treating each DC as its own budget:
 
-- A DC absent from the table gets no replicas. The table must name every DC meant to carry data. `main.go` refuses to start if `SELF_DC` is empty or unlisted.
+- A DC absent from the table gets no replicas. The table must name every DC meant to carry data. The node refuses to start if `SELF_DC` is empty or unlisted.
 - DCs never borrow from each other. A DC with fewer nodes than its target yields a short replica set rather than topping up from across the WAN. Topping up would relocate that DC's durability to the far side of the link that the feature exists to survive. `healthyReplicasDC` applies the same rule to sloppy quorum. Substitutes for an unhealthy owner come from that owner's own DC. So a whole-DC outage leaves the remote DC's set intact and reports every local owner for hinting.
 
 The `local_quorum` and `local_one` consistency levels build on this placement, counting acks only inside the coordinator's DC. See [multi-DC](multi-dc.md).
