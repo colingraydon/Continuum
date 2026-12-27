@@ -66,35 +66,19 @@ func TestMemberList_ConcurrentMutatorsAndReentrantCallback(t *testing.T) {
 	stop := make(chan struct{})
 
 	for w := 0; w < 4; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			for i := uint64(1); ; i++ {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				ml.Merge([]*Member{{ID: "n2", Address: "n2:80", Incarnation: i, Status: MemberAlive}})
-				ml.MarkSuspect("n2")
-				ml.MarkDead("n2")
-			}
-		}(w)
+		var i uint64 // per-writer incarnation, as before; only its goroutine touches it
+		runUntilStopped(&wg, stop, func() {
+			i++
+			ml.Merge([]*Member{{ID: "n2", Address: "n2:80", Incarnation: i, Status: MemberAlive}})
+			ml.MarkSuspect("n2")
+			ml.MarkDead("n2")
+		})
 	}
 	for r := 0; r < 4; r++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				ml.GetAll()
-				ml.GetAlive()
-			}
-		}()
+		runUntilStopped(&wg, stop, func() {
+			ml.GetAll()
+			ml.GetAlive()
+		})
 	}
 
 	time.Sleep(300 * time.Millisecond)
@@ -107,4 +91,21 @@ func TestMemberList_ConcurrentMutatorsAndReentrantCallback(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("deadlock under concurrent mutators and a re-entrant callback")
 	}
+}
+
+// runUntilStopped starts a goroutine, tracked by wg, that calls step until stop
+// is closed.
+func runUntilStopped(wg *sync.WaitGroup, stop <-chan struct{}, step func()) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			step()
+		}
+	}()
 }

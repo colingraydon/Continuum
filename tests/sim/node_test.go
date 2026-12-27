@@ -187,6 +187,42 @@ func (c *simCluster) wireStoreCallbacks(id string, s *store.Store, ae *antientro
 	})
 }
 
+// membershipCallback applies member changes to r and, once the handler is
+// stored in hptr, delivers hints and cleans up stale keys, as main.go does.
+func membershipCallback(r *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
+	return func(m *gossip.Member, status gossip.MemberStatus) {
+		switch status {
+		case gossip.MemberAlive:
+			r.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
+			if h := hptr.Load(); h != nil {
+				go h.DeliverHints(m.ID, m.Address)
+			}
+		case gossip.MemberDead:
+			r.RemoveNode(m.ID)
+		case gossip.MemberBootstrapped:
+			if h := hptr.Load(); h != nil {
+				go h.CleanupStaleKeys()
+			}
+		}
+	}
+}
+
+// runHintSweep is the periodic hint delivery sweep from main.go. It returns
+// when ctx is done.
+func runHintSweep(ctx context.Context, h *api.Handler) {
+	ticker := time.NewTicker(hintInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			h.DeliverPendingHints()
+			h.RunPendingResyncs()
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 // startNode builds and starts a node with the given identity, mirroring the
 // production wiring in cmd/continuum (main.go and node.go).
 func (c *simCluster) startNode(id, dc string) *simNode {
@@ -201,21 +237,7 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 	hs := hintstore.New(c.cfg.hintCap, hintTTL)
 
 	var hptr atomic.Pointer[api.Handler]
-	ml := gossip.NewMemberList(id, n.httpAddr, func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
-			if h := hptr.Load(); h != nil {
-				go h.DeliverHints(m.ID, m.Address)
-			}
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		case gossip.MemberBootstrapped:
-			if h := hptr.Load(); h != nil {
-				go h.CleanupStaleKeys()
-			}
-		}
-	})
+	ml := gossip.NewMemberList(id, n.httpAddr, membershipCallback(r, &hptr))
 	ml.SetSelfGossipAddr(n.gossipAddr)
 	// Stamp the DC before gossip starts so peers learn it on the first
 	// exchange, exactly as applySelfMetadata does in main.go.
@@ -264,19 +286,7 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 	ctx, cancel := context.WithCancel(context.Background())
 	g.Start(ctx)
 	ae.Start(ctx)
-	go func() { // periodic hint delivery sweep, as in main.go
-		ticker := time.NewTicker(hintInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				h.DeliverPendingHints()
-				h.RunPendingResyncs()
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	go runHintSweep(ctx, h)
 
 	r.AddZonedNodeDC(id, n.httpAddr, dc, "", 1.0)
 
