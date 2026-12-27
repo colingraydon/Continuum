@@ -2,6 +2,7 @@ package antientropy
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -82,5 +83,61 @@ func TestRebuildKeepsConcurrentChanges(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// While a rebuild is filling its new trees, the trees are incomplete, and a
+// peer must not be served them: a joining node pulling its ranges through
+// GET /sync/bucket-keys would see a bucket as empty, mark the range done and
+// leave bootstrapping without the keys. Until the replay ends, BucketKeys and
+// SyncState must report no tree, so the handler falls back to a store scan.
+func TestRebuildDoesNotServePartialTrees(t *testing.T) {
+	m, _ := newBulkManager(20000)
+	const probe = "bulk-00000"
+	keyHash := merkle.HashKey(probe)
+	bucket := merkle.BucketIndex(probe)
+	var end uint32
+	for _, vr := range m.r.GetReplicaVnodeRanges(m.selfID, m.replicationFactor) {
+		if vr.Contains(keyHash) {
+			end = vr.End
+		}
+	}
+	_, wantBuckets, _ := m.SyncState(end)
+	// partial reports what a peer would be served wrongly right now, or "".
+	partial := func() string {
+		if keys, ok := m.BucketKeys(end, bucket); ok && !slices.Contains(keys, probe) {
+			return "BucketKeys served a tree without " + probe
+		}
+		if _, buckets, ok := m.SyncState(end); ok && buckets[bucket] != wantBuckets[bucket] {
+			return "SyncState served a partial bucket hash"
+		}
+		return ""
+	}
+
+	for trial := 0; trial < 20; trial++ {
+		if got := pollDuringRebuild(m, partial); got != "" {
+			t.Fatalf("trial %d: %s during a rebuild", trial, got)
+		}
+	}
+}
+
+// pollDuringRebuild runs a rebuild in the background and calls check until
+// the rebuild ends, returning the first non-empty result.
+func pollDuringRebuild(m *Manager, check func() string) string {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rebuildDuring(m, 0, func() { /* no concurrent write */ })
+	}()
+	for {
+		select {
+		case <-done:
+			return check()
+		default:
+		}
+		if got := check(); got != "" {
+			<-done
+			return got
+		}
 	}
 }
