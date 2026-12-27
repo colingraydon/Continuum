@@ -119,13 +119,11 @@ Incrementing a counter under the ring's write lock would block all concurrent re
 
 The tradeoff is that atomic counters are not composed with the RBT mutation in a single transaction. There is a brief window where a counter reflects a lookup whose underlying ring state has since changed. This is acceptable, because key counts are used for load reporting and Prometheus metrics, not routing decisions. Approximate counts are sufficient.
 
-### Callback Pattern over Direct Prometheus Import
+### Stats Read at Scrape Time over a Metrics Import
 
-The choice is `SetUpdateCallback(fn func(nodeCount, vnodeCount int))` instead of importing Prometheus directly.
+The ring does not import the metrics package. It exposes its state through plain stats, and `cmd/continuum` registers a stats function with `internal/metrics` (`RegisterCluster`). The ring gauges are then read from one stats snapshot each time Prometheus scrapes `GET /metrics`. The ring also offers `SetUpdateCallback(fn func(nodeCount, vnodeCount int))`, which fires on every topology change, for a caller that wants to be told of changes instead. The ring itself has no dependency on metrics, HTTP, or the API package.
 
-The ring receives a callback at construction time. On every topology change, it fires `fn(nodeCount, vnodeCount)`. The caller (`main.go`) wires this to `api.UpdateRingMetrics`. The ring itself has no dependency on Prometheus, HTTP, or the API package.
-
-The tradeoff is more wiring boilerplate in `main.go`. The caller must explicitly connect each integration point, rather than it happening automatically. The payoff is that the ring package can be tested in isolation without mocking Prometheus or the HTTP layer.
+The tradeoff is more wiring boilerplate in `cmd/continuum`. The caller must explicitly connect each integration point, rather than it happening automatically. The payoff is that the ring package can be tested in isolation without a metrics registry or the HTTP layer.
 
 ## See Also
 

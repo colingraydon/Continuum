@@ -226,7 +226,7 @@ GET /stats
 ```
 GET /metrics
 ```
-Standard Prometheus text format. See [Operations](operations.md) for the full metric list.
+Prometheus text format, version 0.0.4, gzip-compressed when the request sends `Accept-Encoding: gzip`. See [Operations](operations.md#prometheus-metrics) for the full metric list.
 
 ### Gossip
 
