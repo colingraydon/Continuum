@@ -20,41 +20,45 @@ var (
 	bootstrapRetryMax = 10 * time.Second
 )
 
-// Bootstrap pulls all key ranges for which this node is the primary replica
-// from the nodes that held them before it joined. Called once on join, after
-// the HTTP server is up and the node has heard from a peer. A range whose
-// pull fails is retried with backoff until it succeeds, because peers evict
-// the ranges they hand over as soon as this node leaves bootstrapping. It
-// returns an error only when ctx ends first; the caller must then stay
-// bootstrapping.
+// Bootstrap pulls every key range this node will replicate from the nodes
+// that held it before it joined. Called once on join, after the HTTP server
+// is up and the node has heard from a peer. That covers the ranges where it
+// is a non-primary replica as well as its primary ranges: once it leaves
+// bootstrapping, each peer evicts every key it no longer replicates, so at
+// RF>1 the peer this node pushes out of a range drops its copy whether or
+// not this node is the range's primary (#184). A range whose pull fails is
+// retried with backoff until it succeeds. It returns an error only when ctx
+// ends first; the caller must then stay bootstrapping.
 func (h *Handler) Bootstrap(ctx context.Context) error {
-	slog.Info("migration: bootstrapping primary vnode ranges")
-	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
-		return h.ring.GetPrimaryVnodeRanges(h.selfID)
-	}); err != nil {
+	slog.Info("migration: bootstrapping replica vnode ranges")
+	if err := h.pullReplicaRanges(ctx); err != nil {
 		return err
 	}
 	slog.Info("migration: bootstrap complete")
 	return nil
 }
 
-// BootstrapReplicaRanges pulls every key range this node replicates — the
-// full replica set, not just the primary subset. Used when a node rejoins
-// after the downtime gate discarded its data: a joiner starts owning
-// nothing, but a wiped rejoiner previously vouched for its entire replica
-// set and must not vote in read sets or CAS quorums with absent state, so
-// repair has to cover everything it replicates before the bootstrapping
-// flag clears (fault-harness finding #10). Failed ranges are retried as in
-// Bootstrap.
+// BootstrapReplicaRanges pulls every key range this node replicates, as
+// Bootstrap does. Used when a node rejoins after the downtime gate discarded
+// its data: a wiped rejoiner previously vouched for its entire replica set
+// and must not vote in read sets or CAS quorums with absent state, so repair
+// has to cover everything it replicates before the bootstrapping flag
+// clears (fault-harness finding #10).
 func (h *Handler) BootstrapReplicaRanges(ctx context.Context) error {
 	slog.Info("migration: re-bootstrapping replica vnode ranges after data discard")
-	if err := h.pullUntilComplete(ctx, func() []ring.VnodeRange {
-		return h.ring.GetReplicaVnodeRanges(h.selfID, h.replicationFactor)
-	}); err != nil {
+	if err := h.pullReplicaRanges(ctx); err != nil {
 		return err
 	}
 	slog.Info("migration: replica-range bootstrap complete")
 	return nil
+}
+
+// pullReplicaRanges pulls every range this node replicates on the current
+// ring, retrying failures; see pullUntilComplete.
+func (h *Handler) pullReplicaRanges(ctx context.Context) error {
+	return h.pullUntilComplete(ctx, func() []ring.VnodeRange {
+		return h.ring.GetReplicaVnodeRanges(h.selfID, h.replicationFactor)
+	})
 }
 
 // pullUntilComplete pulls every range that ranges returns, retrying the ones
@@ -206,7 +210,9 @@ func (h *Handler) PushKeysToSuccessors() {
 // CleanupStaleKeys evicts any key from the local store that this node is no
 // longer responsible for according to the current ring state. Called after
 // Bootstrap completes (self cleanup) and when a peer exits bootstrapping
-// (ring has changed, some keys may have moved to the new node).
+// (ring has changed, some keys may have moved to the new node). Evicting on
+// a peer's exit is safe because the peer's Bootstrap pulled every range it
+// replicates, not only its primary ranges.
 func (h *Handler) CleanupStaleKeys() {
 	evicted := 0
 	hashes, err := h.store.KeyHashes()

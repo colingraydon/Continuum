@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -566,6 +567,62 @@ func TestBootstrap_PullsHandedOverRange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBootstrap_PullsNonPrimaryReplicaRanges covers #184: at RF>1 a joiner
+// also slots into ranges where it is a non-primary replica, and the peer it
+// pushes out of each such range evicts its copy once the joiner leaves
+// bootstrapping. Bootstrap must pull those ranges too, or the key is left
+// with RF-1 copies and reads through the joiner miss it.
+func TestBootstrap_PullsNonPrimaryReplicaRanges(t *testing.T) {
+	const rf = 2
+	ids := []string{"a", "b", "c", "joining"}
+	handlers := make(map[string]*Handler, len(ids))
+	addrs := make(map[string]string, len(ids))
+	for _, id := range ids {
+		srv, h := newMigrationTestNode(t, id, rf, 1, 1)
+		handlers[id], addrs[id] = h, serverAddress(srv)
+	}
+	for _, h := range handlers {
+		for _, id := range ids {
+			h.ring.AddNode(id, addrs[id])
+		}
+	}
+	joiner := handlers["joining"]
+	key := keyWithNonPrimaryReplica(t, joiner.ring, "joining", rf)
+	for _, n := range joiner.ring.Without("joining").GetReplicationNodes(key, rf) {
+		handlers[n.ID].store.Put(key, "replicated", store.VectorClockVersion{Clocks: map[string]uint64{n.ID: 1}})
+	}
+
+	mustBootstrap(t, joiner)
+	for _, h := range handlers {
+		h.CleanupStaleKeys()
+	}
+
+	var holders []string
+	for _, id := range ids {
+		if _, ok, _ := handlers[id].store.Get(key); ok {
+			holders = append(holders, id)
+		}
+	}
+	if len(holders) != rf || !slices.Contains(holders, "joining") {
+		t.Fatalf("%s held by %v after join and cleanup, want %d copies including the joiner", key, holders, rf)
+	}
+}
+
+// keyWithNonPrimaryReplica returns a key whose replica set on r includes id
+// but not as primary.
+func keyWithNonPrimaryReplica(t *testing.T, r *ring.Ring, id string, rf int) string {
+	t.Helper()
+	for i := 0; i < 1000; i++ {
+		k := fmt.Sprintf("replica-%d", i)
+		nodes := r.GetReplicationNodes(k, rf)
+		if nodes[0].ID != id && nodeInList(nodes, id) {
+			return k
+		}
+	}
+	t.Fatalf("no key has %s as a non-primary replica", id)
+	return ""
 }
 
 // TestMigFetch_NonOKStatus checks that the bootstrap fetches treat a non-200

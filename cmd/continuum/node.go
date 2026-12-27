@@ -308,9 +308,10 @@ func startHTTPServer(cfg config, httpPort string, h *api.Handler, serverTLS *tls
 	return srv
 }
 
-// startRepair repairs, then exits bootstrapping. A joiner pulls the primary
-// ranges it is taking over; a wiped rejoiner pulls its entire replica set,
-// because it previously vouched for all of it and must not vote in quorums
+// startRepair repairs, then exits bootstrapping. Both a joiner and a wiped
+// rejoiner pull every range they replicate: peers evict what they no longer
+// replicate once the joiner leaves bootstrapping (#184), and a wiped
+// rejoiner previously vouched for all of it and must not vote in quorums
 // with absent state. The wiped path may have no seeds configured (the fault
 // harness re-registers members instead), so it waits for membership before
 // pulling; a node that stays alone past the grace period has no one to
