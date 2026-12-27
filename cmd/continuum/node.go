@@ -98,8 +98,9 @@ func newRing(cfg config) *ring.Ring {
 
 // newMemberList builds the member list, restores the persisted incarnation,
 // and makes the ring skip members gossip does not consider alive.
-func newMemberList(cfg config, r *ring.Ring, hptr *atomic.Pointer[api.Handler]) *gossip.MemberList {
+func newMemberList(cfg config, r *ring.Ring, hptr *atomic.Pointer[api.Handler], obs gossip.Observer) *gossip.MemberList {
 	ml := gossip.NewMemberList(cfg.selfID, cfg.selfAddress, makeMemberChangeCallback(r, hptr))
+	ml.SetObserver(obs)
 	applySelfMetadata(ml, cfg)
 	if cfg.dataDir != "" {
 		restorePersistedIncarnation(cfg.dataDir, ml)
@@ -111,13 +112,15 @@ func newMemberList(cfg config, r *ring.Ring, hptr *atomic.Pointer[api.Handler]) 
 	return ml
 }
 
-// openGossipTransport binds the gossip UDP port and installs the HMAC keys.
-func openGossipTransport(cfg config) *gossip.Transport {
+// openGossipTransport binds the gossip UDP port, installs the HMAC keys, and
+// reports datagrams to obs.
+func openGossipTransport(cfg config, obs gossip.Observer) *gossip.Transport {
 	transport, err := gossip.NewTransport(cfg.gossipPort)
 	if err != nil {
 		fatal("gossip: create transport failed", "err", err)
 	}
 	transport.SetKeys(cfg.gossipKeys)
+	transport.SetObserver(obs)
 	return transport
 }
 

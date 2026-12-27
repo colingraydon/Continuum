@@ -79,6 +79,8 @@ type MemberList struct {
 	// From then on refuteSelf stays quiet, so a peer echoing the dead entry
 	// back does not make the departing node reassert itself.
 	leaving bool
+	// obs receives status transitions and refutations; see SetObserver.
+	obs Observer
 }
 
 func NewMemberList(selfID, selfAddress string, onChange func(member *Member, status MemberStatus)) *MemberList {
@@ -94,6 +96,7 @@ func NewMemberList(selfID, selfAddress string, onChange func(member *Member, sta
 		members:  make(map[string]*Member),
 		self:     self,
 		onChange: onChange,
+		obs:      nopObserver{},
 	}
 	ml.members[selfID] = self
 	return ml
@@ -298,9 +301,13 @@ func (ml *MemberList) Merge(incoming []*Member) {
 	afterInc := ml.self.Incarnation
 	sink := ml.persistIncarnation
 	onChange := ml.onChange
+	obs := ml.obs
 	ml.mu.Unlock()
 
 	fire(onChange, events)
+	if afterInc != beforeInc {
+		obs.Refuted()
+	}
 
 	// Persist a refutation-driven advance before it propagates. Done outside
 	// the lock so the fsync does not stall concurrent membership reads.
@@ -373,8 +380,10 @@ func (ml *MemberList) MarkSuspect(id string) {
 	m.Status = MemberSuspect
 	cp := *m
 	onChange := ml.onChange
+	obs := ml.obs
 	ml.mu.Unlock()
 
+	obs.MemberSuspected()
 	fire(onChange, []memberEvent{{&cp, MemberSuspect}})
 }
 
@@ -385,11 +394,16 @@ func (ml *MemberList) MarkDead(id string) {
 		ml.mu.Unlock()
 		return
 	}
+	wasSuspect := m.Status == MemberSuspect
 	m.Status = MemberDead
 	cp := *m
 	onChange := ml.onChange
+	obs := ml.obs
 	ml.mu.Unlock()
 
+	if wasSuspect {
+		obs.SuspectDeclaredDead()
+	}
 	fire(onChange, []memberEvent{{&cp, MemberDead}})
 }
 

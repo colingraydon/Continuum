@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -157,4 +158,51 @@ func assertFamilies(t *testing.T, body string, names ...string) {
 			t.Errorf("/metrics is missing the %s family", name)
 		}
 	}
+}
+
+// TestProcessMetricsReportGossip meshes two nodes and sends one of them a
+// datagram that is not a gossip message. Its /metrics must count gossip
+// traffic both ways and the dropped datagram under reason="parse", which
+// proves main wires the transport and the member list to the registry.
+func TestProcessMetricsReportGossip(t *testing.T) {
+	n1, n2 := startNode(t), startNode(t)
+	mesh(t, n1, n2)
+	junk, err := net.Dial("udp", "127.0.0.1:"+n1.gossipPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer junk.Close()
+
+	var body string
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, _ = junk.Write([]byte("not a gossip message")) // UDP: resend until counted
+		body = scrape(t, n1)
+		if !zeroOrMissing(body, `continuum_gossip_datagrams_dropped_total{reason="parse"}`) &&
+			!zeroOrMissing(body, "continuum_gossip_datagrams_sent_total") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics never counted gossip traffic and a parse drop:\n%s", body)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	assertFamilies(t, body,
+		"continuum_gossip_datagrams_sent_total",
+		"continuum_gossip_datagrams_received_total",
+		"continuum_gossip_datagrams_dropped_total",
+		"continuum_gossip_suspicions_total",
+		"continuum_gossip_suspect_to_dead_total",
+		"continuum_gossip_refutations_total",
+	)
+	if zeroOrMissing(body, "continuum_gossip_datagrams_received_total") {
+		t.Error("continuum_gossip_datagrams_received_total is 0 on a meshed node")
+	}
+}
+
+// zeroOrMissing reports whether a sample series is absent from a scrape body
+// or reads 0.
+func zeroOrMissing(body, series string) bool {
+	return !strings.Contains(body, series+" ") || strings.Contains(body, series+" 0\n")
 }

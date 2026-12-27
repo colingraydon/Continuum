@@ -310,3 +310,9 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_paxos_phase_duration_seconds` | Histogram | Time for each coordinator paxos phase to reach a majority, by `phase`: `prepare`, `propose`, `commit`. Serial reads report their prepare |
 | `continuum_paxos_inflight_rounds_finished_total` | Counter | Rounds this node committed on behalf of another coordinator's accepted but unfinished write |
 | `continuum_paxos_acceptor_votes_total` | Counter | Prepares and accepts this node's acceptor answered, by `phase` (`prepare`, `accept`) and `result` (`granted`, `rejected`: a higher ballot was already promised) |
+| `continuum_gossip_datagrams_sent_total` | Counter | Gossip datagrams written to the UDP socket |
+| `continuum_gossip_datagrams_received_total` | Counter | Gossip datagrams read from the UDP socket, before authentication and decoding |
+| `continuum_gossip_datagrams_dropped_total` | Counter | Received gossip datagrams discarded, by `reason`: `auth` (no valid HMAC tag), `parse` (not a gossip message), `too_large` (truncated by the 64 KiB receive buffer), `queue_full` (receive queue full) |
+| `continuum_gossip_suspicions_total` | Counter | Members this node's failure detector moved from alive to suspect |
+| `continuum_gossip_suspect_to_dead_total` | Counter | Members moved from suspect to dead on this node |
+| `continuum_gossip_refutations_total` | Counter | Times this node advanced its incarnation to refute gossip that it was suspect, dead, or on a stale epoch |

@@ -262,8 +262,8 @@ func main() {
 	}
 
 	var hptr atomic.Pointer[api.Handler]
-	n.members = newMemberList(cfg, r, &hptr)
-	n.gossiper = gossip.NewGossiper(cfg.selfID, cfg.gossipPort, n.members, openGossipTransport(cfg))
+	n.members = newMemberList(cfg, r, &hptr, n.metrics)
+	n.gossiper = gossip.NewGossiper(cfg.selfID, cfg.gossipPort, n.members, openGossipTransport(cfg, n.metrics))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

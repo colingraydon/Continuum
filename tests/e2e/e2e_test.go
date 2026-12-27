@@ -39,7 +39,10 @@ type testNode struct {
 	id      string
 	addr    string
 	baseURL string
-	cmd     *exec.Cmd
+	// gossipPort is the node's UDP gossip port; empty for a node built
+	// without startNodeWith.
+	gossipPort string
+	cmd        *exec.Cmd
 	// client talks to the node; nil means http.DefaultClient. TLS nodes get
 	// one that trusts the test CA.
 	client *http.Client
@@ -107,7 +110,7 @@ func startNodeWith(t *testing.T, pki *harness.PKI, extraEnv ...string) *testNode
 		t.Fatalf("failed to start node %s: %v", id, err)
 	}
 
-	n := &testNode{id: id, addr: addr, baseURL: scheme + "://" + addr, cmd: cmd, client: client}
+	n := &testNode{id: id, addr: addr, baseURL: scheme + "://" + addr, gossipPort: gossipPort, cmd: cmd, client: client}
 
 	t.Cleanup(func() {
 		cmd.Process.Signal(syscall.SIGTERM)

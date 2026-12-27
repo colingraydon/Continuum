@@ -186,6 +186,12 @@ Each node exposes its metrics at `GET /metrics` on its HTTP port. They live on a
 | `continuum_paxos_phase_duration_seconds` | Histogram | Time for each coordinator paxos phase to reach a majority, by `phase`: `prepare`, `propose`, `commit`. Serial reads report their prepare |
 | `continuum_paxos_inflight_rounds_finished_total` | Counter | Rounds this node committed on behalf of another coordinator's accepted but unfinished write |
 | `continuum_paxos_acceptor_votes_total` | Counter | Prepares and accepts this node's acceptor answered, by `phase` (`prepare`, `accept`) and `result` (`granted`, `rejected`: a higher ballot was already promised) |
+| `continuum_gossip_datagrams_sent_total` | Counter | Gossip datagrams written to the UDP socket |
+| `continuum_gossip_datagrams_received_total` | Counter | Gossip datagrams read from the UDP socket, before authentication and decoding |
+| `continuum_gossip_datagrams_dropped_total` | Counter | Received gossip datagrams discarded, by `reason`: `auth` (no valid HMAC tag), `parse` (not a gossip message), `too_large` (truncated by the 64 KiB receive buffer), `queue_full` (receive queue full) |
+| `continuum_gossip_suspicions_total` | Counter | Members this node's failure detector moved from alive to suspect |
+| `continuum_gossip_suspect_to_dead_total` | Counter | Members moved from suspect to dead on this node |
+| `continuum_gossip_refutations_total` | Counter | Times this node advanced its incarnation to refute gossip that it was suspect, dead, or on a stale epoch |
 | `continuum_block_cache_hits_total` | Counter | SSTable block cache hits |
 | `continuum_block_cache_misses_total` | Counter | SSTable block cache misses |
 | `continuum_block_cache_bytes` | Gauge | Decompressed block bytes held by the block cache, including per-entry overhead |
@@ -204,6 +210,8 @@ continuum_ring_distribution_variance
 continuum_ring_key_lookups_total
 histogram_quantile(0.99, rate(continuum_wal_fsync_duration_seconds_bucket[5m]))
 rate(continuum_wal_group_commit_records_sum[5m]) / rate(continuum_wal_group_commit_records_count[5m])
+sum by (outcome) (rate(continuum_paxos_cas_requests_total[5m]))
+rate(continuum_gossip_datagrams_dropped_total[5m])
 ```
 
 ## Shutdown
