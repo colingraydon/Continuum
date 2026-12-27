@@ -16,6 +16,8 @@ If the node has `API_TOKEN` set, every request except `GET /health` and `GET /me
 
 `X-Proxied-From` is set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly, without fan-out and without buffering hints. Coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes all use it.
 
+Node-to-node clients do not follow redirects. A peer that answers with a redirect counts as a failed reply, so a write can never land on a different key than the one it was sent for.
+
 `POST /paxos/prepare`, `POST /paxos/propose` and `POST /paxos/commit` are the replica-side phases of the per-key paxos round behind `?cas=true` writes and `?consistency=serial` reads. A prepare response carries the replica's committed state for the key, plus any accepted-but-uncommitted mutation. Propose records an accept. Commit applies the decided mutation to the store before clearing the round.
 
 ## Endpoints
@@ -247,7 +249,7 @@ The anti-entropy manager uses these endpoints during background sync. They are H
 ```
 GET /sync?vnode=<endHash>
 ```
-Returns the Merkle tree state for the vnode range ending at `endHash`. The node serves it from the incrementally maintained tree for that range, and falls back to a store scan when it holds no tree yet:
+Returns the Merkle tree state for the vnode range ending at `endHash`. The node serves it from the incrementally maintained tree for that range. It falls back to a store scan when it holds no tree yet, or while a rebuild is still filling its trees:
 ```json
 {
   "root": 3829104721,
@@ -259,7 +261,7 @@ Returns the Merkle tree state for the vnode range ending at `endHash`. The node 
 ```
 GET /sync/bucket-keys?vnode=<endHash>&bucket=<0-15>
 ```
-Returns the key names held in a specific Merkle bucket within a vnode range. The primary uses it during bidirectional sync to discover keys that the replica holds and the primary does not.
+Returns the key names held in a specific Merkle bucket within a vnode range. The primary uses it during bidirectional sync to discover keys that the replica holds and the primary does not. A joining node uses it to list the keys it pulls. Like `GET /sync`, it scans the store while a rebuild is filling the trees.
 
 **Fetch full entries for specific keys**
 ```
@@ -268,7 +270,7 @@ Content-Type: application/json
 
 {"keys": ["user:123", "user:456"]}
 ```
-Returns the full sibling sets for the requested keys, including vector clocks and tombstone state.
+Returns the full sibling sets for the requested keys, including vector clocks and tombstone state. A key whose only sibling is a tombstone also carries `tomb_at`, the tombstone's original write time in Unix nanoseconds, so the receiver keeps its GC window.
 
 **Push entries to a replica**
 ```
@@ -277,7 +279,7 @@ Content-Type: application/json
 
 {"entries": {"user:123": [{"value": "alice", "clocks": {"node1": 1}}]}}
 ```
-Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path. An entry with an empty key is skipped and logged, and the rest of the batch still applies.
+Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path. A tombstone with `tomb_at` keeps that original age, and one without it ages from the time it is applied. An entry with an empty key is skipped and logged, and the rest of the batch still applies.
 
 ### Hinted Handoff
 
@@ -323,3 +325,7 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_gossip_suspicions_total` | Counter | Members this node's failure detector moved from alive to suspect |
 | `continuum_gossip_suspect_to_dead_total` | Counter | Members moved from suspect to dead on this node |
 | `continuum_gossip_refutations_total` | Counter | Times this node advanced its incarnation to refute gossip that it was suspect, dead, or on a stale epoch |
+| `continuum_block_cache_hits_total` | Counter | SSTable block cache hits |
+| `continuum_block_cache_misses_total` | Counter | SSTable block cache misses |
+| `continuum_block_cache_bytes` | Gauge | Decompressed block bytes held by the block cache, including per-entry overhead |
+| `continuum_block_cache_entries` | Gauge | Blocks currently held by the block cache |
