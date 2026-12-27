@@ -578,10 +578,10 @@ func TestMigFetch_NonOKStatus(t *testing.T) {
 	t.Cleanup(srv.Close)
 	_, h := newMigrationTestNode(t, "node1", 1, 1, 1)
 	addr := serverAddress(srv)
-	if _, err := h.migFetchBucketKeys(addr, 1, 0); err == nil {
+	if _, err := h.migFetchBucketKeys(addr, "", 1, 0); err == nil {
 		t.Error("migFetchBucketKeys must fail on 404")
 	}
-	if _, err := h.migFetchSyncKeys(addr, []string{"k"}); err == nil {
+	if _, err := h.migFetchSyncKeys(addr, "", []string{"k"}); err == nil {
 		t.Error("migFetchSyncKeys must fail on 404")
 	}
 }
@@ -592,7 +592,7 @@ func TestMigFetchBucketKeys_HTTPError(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 
-	_, err := h.migFetchBucketKeys(addr, 1, 0)
+	_, err := h.migFetchBucketKeys(addr, "", 1, 0)
 	if err == nil {
 		t.Error("expected error from migFetchBucketKeys when server is unreachable")
 	}
@@ -607,7 +607,7 @@ func TestMigFetchBucketKeys_InvalidJSON(t *testing.T) {
 	defer srv.Close()
 
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	_, err := h.migFetchBucketKeys(addr, 1, 0)
+	_, err := h.migFetchBucketKeys(addr, "", 1, 0)
 	if err == nil {
 		t.Error("expected error from migFetchBucketKeys on invalid JSON response")
 	}
@@ -619,7 +619,7 @@ func TestMigFetchSyncKeys_HTTPError(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 
-	_, err := h.migFetchSyncKeys(addr, []string{"k"})
+	_, err := h.migFetchSyncKeys(addr, "", []string{"k"})
 	if err == nil {
 		t.Error("expected error from migFetchSyncKeys when server is unreachable")
 	}
@@ -634,7 +634,7 @@ func TestMigFetchSyncKeys_InvalidJSON(t *testing.T) {
 	defer srv.Close()
 
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	_, err := h.migFetchSyncKeys(addr, []string{"k"})
+	_, err := h.migFetchSyncKeys(addr, "", []string{"k"})
 	if err == nil {
 		t.Error("expected error from migFetchSyncKeys on invalid JSON response")
 	}
@@ -648,7 +648,7 @@ func TestMigPushSyncEntries_NonOKStatus(t *testing.T) {
 
 	_, h := newMigrationTestNode(t, "node1", 1, 1, 1)
 	addr := strings.TrimPrefix(badSrv.URL, "http://")
-	err := h.migPushSyncEntries(addr, map[string][]SyncSibling{
+	err := h.migPushSyncEntries(addr, "", map[string][]SyncSibling{
 		"k": {{Value: "v", Clocks: map[string]uint64{"n1": 1}}},
 	})
 	if err == nil {
@@ -662,7 +662,7 @@ func TestMigPushSyncEntries_HTTPError(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 
-	err := h.migPushSyncEntries(addr, map[string][]SyncSibling{
+	err := h.migPushSyncEntries(addr, "", map[string][]SyncSibling{
 		"k": {{Value: "v", Clocks: map[string]uint64{"n1": 1}}},
 	})
 	if err == nil {
@@ -676,7 +676,7 @@ func TestPullVnodeRange_FetchKeysError(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 
-	err := h.pullVnodeRange(addr, 1)
+	err := h.pullVnodeRange(addr, "", 1)
 	if err == nil {
 		t.Error("expected error from pullVnodeRange when bucket-keys fetch fails")
 	}
@@ -696,7 +696,7 @@ func TestPullVnodeRange_FetchEntriesError(t *testing.T) {
 	defer srv.Close()
 
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	err := h.pullVnodeRange(addr, 1)
+	err := h.pullVnodeRange(addr, "", 1)
 	if err == nil {
 		t.Error("expected error from pullVnodeRange when sync/keys fetch fails")
 	}
@@ -755,4 +755,58 @@ func TestPushKeysToSuccessors_KeepsTombstoneAge(t *testing.T) {
 	if !got.Equal(old) {
 		t.Errorf("heir tombstone age = %v, want the original %v", got, old)
 	}
+}
+
+// newSlowDCNode is a handler in dc behind a server that adds a WAN round
+// trip to every request: slower than the 10ms same-DC budget, well inside
+// the 2s cross-DC one.
+func newSlowDCNode(t *testing.T, id, dc string) (*Handler, *httptest.Server) {
+	t.Helper()
+	h := newTestHandler(t, withSelf(id), withVnodes(1), withGossipAddr(""), withoutRingWiring(),
+		withConfig(func(c *HandlerConfig) {
+			c.SelfDC, c.ReplicationFactor = dc, 1
+			c.ReplicaTimeout, c.CrossDCReplicaTimeout = 10*time.Millisecond, 2*time.Second
+		}))
+	mux := newMux(h)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		mux.ServeHTTP(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	return h, srv
+}
+
+// Migration to or from a node in another DC must use the cross-DC replica
+// budget. Bootstrap retries a failed range until it succeeds, so a WAN source
+// that cannot answer within the same-DC timeout kept the joiner
+// bootstrapping forever, and a leave push to a WAN heir always failed.
+func TestMigration_CrossDCPeerUsesWANTimeout(t *testing.T) {
+	shortBootstrapRetry(t)
+	remote, remoteSrv := newSlowDCNode(t, "remote", "dc2")
+	local, localSrv := newSlowDCNode(t, "local", "dc1")
+	for _, h := range []*Handler{remote, local} {
+		h.ring.AddZonedNodeDC("remote", serverAddress(remoteSrv), "dc2", "", 1)
+		h.ring.AddZonedNodeDC("local", serverAddress(localSrv), "dc1", "", 1)
+	}
+	local.memberList.Add("remote", serverAddress(remoteSrv))
+
+	t.Run("bootstrap pull", func(t *testing.T) {
+		key := keyInPrimaryRange(t, local.ring, "local")
+		_ = remote.store.Put(key, "v", store.VectorClockVersion{Clocks: map[string]uint64{"remote": 1}})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := local.Bootstrap(ctx); err != nil {
+			t.Fatalf("Bootstrap from a cross-DC source: %v", err)
+		}
+		if _, ok, _ := local.store.Get(key); !ok {
+			t.Fatalf("joiner did not pull %q from the cross-DC source", key)
+		}
+	})
+	t.Run("leave push", func(t *testing.T) {
+		_ = local.store.Put("pushed", "v", store.VectorClockVersion{Clocks: map[string]uint64{"local": 1}})
+		local.PushKeysToSuccessors()
+		if _, ok, _ := remote.store.Get("pushed"); !ok {
+			t.Fatal("leave push did not reach the cross-DC heir")
+		}
+	})
 }
