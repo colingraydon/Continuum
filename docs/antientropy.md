@@ -26,7 +26,7 @@ Each store entry carries a `Hash uint32`, which is a murmur3 hash of the value c
 
 On every sync tick, the manager first re-derives its replicated ranges from the ring. If membership changed them, it rebuilds its trees; otherwise this is a cheap comparison. It then advances a round-robin cursor over its sorted **primary** vnode ends and runs `syncWithReplica` against each replica in that range's replica set. Cycling guarantees that every primary range is synced exactly once per `N` ticks, where `N` is the number of primary vnodes. Random selection had an unbounded worst case.
 
-`syncWithReplica` fetches the replica's Merkle state (`GET /sync?vnode=<endHash>`). The replica serves its bucket hashes from the tree it maintains for that range. It falls back to a store scan only if it has no tree for the vnode yet. The primary then compares each bucket hash against its local tree and calls `syncBucket` for each divergent bucket.
+`syncWithReplica` fetches the replica's Merkle state (`GET /sync?vnode=<endHash>`). The replica serves its bucket hashes from the tree it maintains for that range. It falls back to a store scan if it has no tree for the vnode yet, or while a rebuild is still filling its trees. The primary then compares each bucket hash against its local tree and calls `syncBucket` for each divergent bucket.
 
 ### Bidirectional Sync
 
@@ -130,6 +130,8 @@ The choice: each sync tick re-derives the ranges this node replicates from the r
 Ranges were previously computed once at startup, so a node that started alone considered itself primary for the whole keyspace forever (another fault-harness finding). Comparing the range set is cheap enough to do every tick. The expensive scan only runs on actual membership events, which are rare.
 
 Writes keep arriving while the scan runs, and they update the new trees as usual. The scan may have read a key before such a write, so its hash for that key can be older than the one the tree already holds. The rebuild therefore records every key that a write or eviction touches during the scan, and its replay skips those keys. Without this, the replay could put back the stale hash, and a replica that also missed the newer write would then compare equal and never be repaired.
+
+Until the replay ends, the new trees hold only part of the store, so the node does not serve them: `GET /sync` and `GET /sync/bucket-keys` scan the store instead. A joining node pulls its ranges through `GET /sync/bucket-keys`, and the old owner usually rebuilds right then, because the join changed its ranges. A half-filled tree would show the joiner an empty bucket, and the joiner would leave bootstrapping without those keys.
 
 The tradeoff: a rebuild discards incremental tree state and rescans the store, which is O(total data). A future refinement could diff the old and new range sets and move only the affected keys.
 

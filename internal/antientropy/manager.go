@@ -81,6 +81,10 @@ type Manager struct {
 	rebuildMu sync.Mutex
 	touchMu   sync.Mutex
 	touched   map[string]struct{}
+	// filling is true from the moment a rebuild installs its empty trees
+	// until its replay ends. The trees are incomplete then, so SyncState and
+	// BucketKeys do not serve them. Guarded by m.mu.
+	filling bool
 }
 
 func New(r *ring.Ring, s *store.Store, selfID string, replicationFactor int, timeout time.Duration) *Manager {
@@ -202,6 +206,7 @@ func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32)
 	sort.Slice(m.order, func(i, j int) bool { return m.order[i] < m.order[j] })
 	m.cursor = 0
 	m.touched = make(map[string]struct{})
+	m.filling = true
 	m.mu.Unlock()
 
 	hashes, err := m.s.KeyHashes()
@@ -213,6 +218,7 @@ func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32)
 
 	m.mu.Lock()
 	m.touched = nil
+	m.filling = false
 	m.mu.Unlock()
 }
 
@@ -295,13 +301,12 @@ func vnodeEnds(ranges []ring.VnodeRange) []uint32 {
 
 // SyncState returns the root and per-bucket hashes of the maintained tree for
 // vnodeHash, or ok=false when this node keeps no tree for it (it is not a
-// replica of that vnode, or a membership change has not been observed yet). The
+// replica of that vnode, a membership change has not been observed yet, or a
+// rebuild is still filling the tree). The
 // root is derived from the returned bucket hashes so the two are always mutually
 // consistent and identical to the on-the-fly scan path.
 func (m *Manager) SyncState(vnodeHash uint32) (root uint32, buckets []uint32, ok bool) {
-	m.mu.RLock()
-	tree, ok := m.trees[vnodeHash]
-	m.mu.RUnlock()
+	tree, ok := m.servableTree(vnodeHash)
 	if !ok {
 		return 0, nil, false
 	}
@@ -313,15 +318,28 @@ func (m *Manager) SyncState(vnodeHash uint32) (root uint32, buckets []uint32, ok
 }
 
 // BucketKeys returns the sorted keys in bucket of the maintained tree for
-// vnodeHash, or ok=false when this node keeps no tree for it.
+// vnodeHash, or ok=false when this node keeps no complete tree for it (see
+// SyncState).
 func (m *Manager) BucketKeys(vnodeHash uint32, bucket int) (keys []string, ok bool) {
-	m.mu.RLock()
-	tree, ok := m.trees[vnodeHash]
-	m.mu.RUnlock()
+	tree, ok := m.servableTree(vnodeHash)
 	if !ok {
 		return nil, false
 	}
 	return tree.BucketKeys(bucket), true
+}
+
+// servableTree returns the tree for vnodeHash if it may be served to a peer.
+// During a rebuild the trees hold only part of the store, and a peer reading
+// one would take a missing key as absent: a joining node pulling its ranges
+// would mark a range done without it. The caller then scans the store.
+func (m *Manager) servableTree(vnodeHash uint32) (*merkle.Tree, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.filling {
+		return nil, false
+	}
+	tree, ok := m.trees[vnodeHash]
+	return tree, ok
 }
 
 // rangesEqual reports whether the current range map matches the freshly
