@@ -14,13 +14,14 @@
 | Gossip | `internal/gossip` | Membership, failure detection, cluster convergence |
 | KV Store | `internal/store` | LSM storage engine: memtable with vector clock versioning, flushes to SSTables, merged reads across generations |
 | WAL + SSTables | `internal/wal`, `internal/sstable` | Append-only log with CRC framing, plus immutable sorted tables with bloom filters. Recovery opens the tables and replays the WAL tail |
+| Paxos | `internal/paxos` | Replica-side acceptor for the per-key paxos rounds behind CAS writes and serial reads. With `DATA_DIR` set, its promises and accepts go to their own log |
 | Anti-Entropy | `internal/antientropy` | Background Merkle-tree repair of divergent replicas |
 | Hint Store | `internal/hintstore` | Durability buffer for writes to temporarily-down replicas |
 | Stats | `internal/stats` | Aggregates ring and gossip state into a single view |
-| Metrics | `internal/metrics` | Owns the node's registry and serves it on `GET /metrics` in the Prometheus text format, with only the standard library (no Prometheus Go client). Implements `api.Observer` |
+| Metrics | `internal/metrics` | Owns the node's registry and serves it on `GET /metrics` in the Prometheus text format, with only the standard library (no Prometheus Go client). Implements the `Observer` interfaces of `api`, `wal`, `store`, `paxos`, `gossip` and `antientropy` |
 | HTTP API | `api` | Transport, read repair, data migration. Reports request events to an injected `Observer` |
 
-Each internal package has a strict boundary. The ring knows nothing about HTTP or membership. The gossip layer knows nothing about storage or replication. Wiring happens entirely in `main.go`.
+Each internal package has a strict boundary. The ring knows nothing about HTTP or membership. The gossip layer knows nothing about storage or replication. Wiring happens entirely in `cmd/continuum`.
 
 ## Write Path
 
@@ -53,18 +54,21 @@ The gossip loop runs every 1 second. Each node increments its heartbeat, picks u
 
 Anti-entropy sync runs every sync tick (`SYNC_INTERVAL_MS`, default 30 seconds). On each tick, the next primary vnode in a deterministic round-robin order is compared against each replica, so a full keyspace pass takes exactly vnodes x interval. Replicated ranges are re-derived each tick, and the trees are rebuilt when membership changed them. Replicas serve sync state from the same maintained trees rather than rescanning the store. Divergent buckets are reconciled bidirectionally.
 
-Tombstone GC runs every 5 minutes. It purges uncontested tombstones older than 24 hours from the store and from the Merkle trees.
+Tombstone GC runs every 5 minutes. It purges uncontested tombstones older than the GC window (`TOMBSTONE_GC_TTL_MS`, default 24 hours) from the store and from the Merkle trees.
 
-Two more hint loops run per node. Hint expiry checks every 5 minutes for hints older than 1 hour and discards them. For any keys that were not replayed in time, it defers to anti-entropy. The hint delivery sweep (`HINT_DELIVERY_INTERVAL_MS`, default 30 seconds) delivers buffered hints to any currently-alive target. It backstops the event-driven alive-transition delivery for targets that never present that edge (e.g. an asymmetric partition). With `DATA_DIR` set, a compaction loop (30 seconds) also merges SSTables per the size-tiered policy.
+Two more hint loops run per node. Hint expiry checks every 5 minutes for hints older than `HINT_TTL_MS` (default 1 hour) and discards them. For any keys that were not replayed in time, it defers to anti-entropy. The hint delivery sweep (`HINT_DELIVERY_INTERVAL_MS`, default 30 seconds) delivers buffered hints to any currently-alive target. It backstops the event-driven alive-transition delivery for targets that never present that edge (e.g. an asymmetric partition). With `DATA_DIR` set, a compaction loop (30 seconds) also merges SSTables per the size-tiered policy.
 
 ## Dependency Rules
 
-- `internal/ring`, `internal/gossip`, `internal/hintstore`, `internal/merkle`, `internal/fsutil` have no imports from other internal packages
-- `internal/wal` has no imports from other internal packages
-- `internal/store` imports `internal/wal` and `internal/fsutil`
-- `internal/antientropy` imports `ring`, `store`, `merkle`, and `fsutil`
+- `internal/ring`, `internal/gossip`, `internal/merkle`, `internal/sstable` and `internal/fsutil` have no imports from other internal packages
+- `internal/wal` imports `fsutil`
+- `internal/hintstore` imports `wal` and `fsutil`
+- `internal/paxos` imports `wal`
+- `internal/store` imports `wal`, `sstable` and `fsutil`
+- `internal/antientropy` imports `ring`, `store`, `merkle`, `fsutil` and `apitoken`
 - `internal/stats` imports `ring` and `gossip`
-- `api` imports all internal packages
-- Wiring and configuration live entirely in `cmd/continuum/main.go`
+- `api` imports `ring`, `gossip`, `store`, `hintstore`, `merkle`, `paxos`, `stats` and `apitoken`
+- `internal/metrics` imports `api`, `gossip`, `paxos`, `ring` and `sstable`. Outside its own test helpers, only `cmd/continuum` imports it
+- Wiring and configuration live entirely in `cmd/continuum` (`main.go`, `config.go`, `node.go`, `persist.go`, `logging.go`)
 
 Because of this structure, every internal package is independently testable without mocking the rest of the system.
