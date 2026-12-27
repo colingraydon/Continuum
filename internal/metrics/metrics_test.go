@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,10 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
-	dto "github.com/prometheus/client_model/go"
 
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/sstable"
@@ -26,26 +23,78 @@ func mustNew(t *testing.T) *Metrics {
 	return m
 }
 
+// scrape returns m's exposition as GET /metrics serves it.
+func scrape(t *testing.T, m *Metrics) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics: %d", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+// sampleValue returns the value of the sample line for series (a metric name
+// with its labels, exactly as exposed), and whether it is present.
+func sampleValue(t *testing.T, body, series string) (float64, bool) {
+	t.Helper()
+	for _, line := range strings.Split(body, "\n") {
+		if v, ok := strings.CutPrefix(line, series+" "); ok {
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				t.Fatalf("%s: value %q: %v", series, v, err)
+			}
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+// assertSamples scrapes m once and checks each series' value.
+func assertSamples(t *testing.T, m *Metrics, want map[string]float64) {
+	t.Helper()
+	body := scrape(t, m)
+	for series, w := range want {
+		got, ok := sampleValue(t, body, series)
+		if !ok {
+			t.Errorf("%s is missing from the exposition", series)
+		} else if got != w {
+			t.Errorf("%s = %v, want %v", series, got, w)
+		}
+	}
+}
+
+// seriesCount counts the sample lines of the family name: its own series, not
+// the _bucket, _sum and _count lines of a histogram.
+func seriesCount(body, name string) int {
+	n := 0
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, name+"{") || strings.HasPrefix(line, name+" ") {
+			n++
+		}
+	}
+	return n
+}
+
 func TestHTTPRequestAndKeyLookup(t *testing.T) {
 	m := mustNew(t)
 
-	m.HTTPRequest("GET", "/keys/", 200, 5*time.Millisecond)
-	m.HTTPRequest("GET", "/keys/", 200, time.Millisecond)
+	m.HTTPRequest("GET", "/keys/", 200, 4*time.Millisecond)
+	m.HTTPRequest("GET", "/keys/", 200, 20*time.Millisecond)
 	m.HTTPRequest("PUT", "/keys/", 503, time.Millisecond)
 	m.KeyLookup()
 
-	if got := testutil.ToFloat64(m.httpRequests.WithLabelValues("GET", "/keys/", "200")); got != 2 {
-		t.Errorf("GET /keys/ 200 = %v, want 2", got)
-	}
-	if got := testutil.ToFloat64(m.httpRequests.WithLabelValues("PUT", "/keys/", "503")); got != 1 {
-		t.Errorf("PUT /keys/ 503 = %v, want 1", got)
-	}
-	if n := testutil.CollectAndCount(m.httpDuration); n != 2 {
-		t.Errorf("duration series = %d, want 2 (one per method and route)", n)
-	}
-	if got := testutil.ToFloat64(m.ringKeyLookups); got != 1 {
-		t.Errorf("key lookups = %v, want 1", got)
-	}
+	assertSamples(t, m, map[string]float64{
+		`continuum_http_requests_total{method="GET",path="/keys/",status="200"}`:                2,
+		`continuum_http_requests_total{method="PUT",path="/keys/",status="503"}`:                1,
+		`continuum_http_request_duration_seconds_bucket{method="GET",path="/keys/",le="0.005"}`: 1,
+		`continuum_http_request_duration_seconds_bucket{method="GET",path="/keys/",le="0.025"}`: 2,
+		`continuum_http_request_duration_seconds_bucket{method="GET",path="/keys/",le="+Inf"}`:  2,
+		`continuum_http_request_duration_seconds_sum{method="GET",path="/keys/"}`:               0.024,
+		`continuum_http_request_duration_seconds_count{method="GET",path="/keys/"}`:             2,
+		`continuum_http_request_duration_seconds_count{method="PUT",path="/keys/"}`:             1,
+		`continuum_ring_key_lookups_total`:                                                      1,
+	})
 }
 
 func TestRegisterCluster_ReadsStatsAtScrape(t *testing.T) {
@@ -56,43 +105,24 @@ func TestRegisterCluster_ReadsStatsAtScrape(t *testing.T) {
 	if err := m.RegisterCluster(func() ring.RingStats { return st }); err != nil {
 		t.Fatal(err)
 	}
-	want := func(healthy, suspect, dead int) string {
-		return `
-		# HELP continuum_ring_dead_nodes Current number of dead nodes in the ring
-		# TYPE continuum_ring_dead_nodes gauge
-		continuum_ring_dead_nodes ` + strconv.Itoa(dead) + `
-		# HELP continuum_ring_healthy_nodes Current number of healthy nodes in the ring
-		# TYPE continuum_ring_healthy_nodes gauge
-		continuum_ring_healthy_nodes ` + strconv.Itoa(healthy) + `
-		# HELP continuum_ring_suspect_nodes Current number of suspect nodes in the ring
-		# TYPE continuum_ring_suspect_nodes gauge
-		continuum_ring_suspect_nodes ` + strconv.Itoa(suspect) + `
-		`
+	health := func(healthy, suspect, dead float64) map[string]float64 {
+		return map[string]float64{
+			"continuum_ring_healthy_nodes": healthy,
+			"continuum_ring_suspect_nodes": suspect,
+			"continuum_ring_dead_nodes":    dead,
+		}
 	}
-	names := []string{"continuum_ring_healthy_nodes", "continuum_ring_suspect_nodes", "continuum_ring_dead_nodes"}
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(want(3, 0, 0)), names...); err != nil {
-		t.Errorf("first scrape: %v", err)
-	}
+	assertSamples(t, m, health(3, 0, 0))
 
 	// Act: membership changes with no /stats call in between.
 	st.HealthyNodes, st.SuspectNodes, st.DeadNodes = 1, 1, 1
 
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(want(1, 1, 1)), names...); err != nil {
-		t.Errorf("second scrape did not see the change: %v", err)
-	}
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(`
-		# HELP continuum_ring_node_count Current number of physical nodes in the ring
-		# TYPE continuum_ring_node_count gauge
-		continuum_ring_node_count 3
-		# HELP continuum_ring_vnode_count Current number of virtual nodes in the ring
-		# TYPE continuum_ring_vnode_count gauge
-		continuum_ring_vnode_count 450
-		# HELP continuum_ring_distribution_variance Current variance of key distribution across nodes
-		# TYPE continuum_ring_distribution_variance gauge
-		continuum_ring_distribution_variance 0.5
-	`), "continuum_ring_node_count", "continuum_ring_vnode_count", "continuum_ring_distribution_variance"); err != nil {
-		t.Errorf("ring size gauges: %v", err)
-	}
+	assertSamples(t, m, health(1, 1, 1))
+	assertSamples(t, m, map[string]float64{
+		"continuum_ring_node_count":            3,
+		"continuum_ring_vnode_count":           450,
+		"continuum_ring_distribution_variance": 0.5,
+	})
 }
 
 func TestRegisterBlockCache_ReadsStatsAtScrape(t *testing.T) {
@@ -101,30 +131,14 @@ func TestRegisterBlockCache_ReadsStatsAtScrape(t *testing.T) {
 	if err := m.RegisterBlockCache(func() sstable.CacheStats { return st }); err != nil {
 		t.Fatal(err)
 	}
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(`
-		# HELP continuum_block_cache_bytes Bytes of decompressed blocks currently held by the block cache, including per-entry overhead
-		# TYPE continuum_block_cache_bytes gauge
-		continuum_block_cache_bytes 128
-		# HELP continuum_block_cache_entries Number of blocks currently held by the block cache
-		# TYPE continuum_block_cache_entries gauge
-		continuum_block_cache_entries 1
-		# HELP continuum_block_cache_hits_total Total SSTable block cache hits
-		# TYPE continuum_block_cache_hits_total counter
-		continuum_block_cache_hits_total 3
-		# HELP continuum_block_cache_misses_total Total SSTable block cache misses
-		# TYPE continuum_block_cache_misses_total counter
-		continuum_block_cache_misses_total 2
-	`), "continuum_block_cache_bytes", "continuum_block_cache_entries", "continuum_block_cache_hits_total", "continuum_block_cache_misses_total"); err != nil {
-		t.Errorf("block cache metrics: %v", err)
-	}
+	assertSamples(t, m, map[string]float64{
+		"continuum_block_cache_bytes":        128,
+		"continuum_block_cache_entries":      1,
+		"continuum_block_cache_hits_total":   3,
+		"continuum_block_cache_misses_total": 2,
+	})
 	st.Hits = 10
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(`
-		# HELP continuum_block_cache_hits_total Total SSTable block cache hits
-		# TYPE continuum_block_cache_hits_total counter
-		continuum_block_cache_hits_total 10
-	`), "continuum_block_cache_hits_total"); err != nil {
-		t.Errorf("hits after update: %v", err)
-	}
+	assertSamples(t, m, map[string]float64{"continuum_block_cache_hits_total": 10})
 }
 
 func TestNew_InstancesAreIndependent(t *testing.T) {
@@ -141,13 +155,31 @@ func TestNew_InstancesAreIndependent(t *testing.T) {
 		}
 	}
 	a.HTTPRequest("GET", "/nodes", 200, time.Millisecond)
-	if got := testutil.ToFloat64(b.httpRequests.WithLabelValues("GET", "/nodes", "200")); got != 0 {
-		t.Errorf("b saw a's request: %v", got)
+	if n := seriesCount(scrape(t, b), "continuum_http_requests_total"); n != 0 {
+		t.Errorf("b has %d request series, want 0: it saw a's request", n)
 	}
 	// A second registration on the same instance is an error, not a panic.
 	if err := a.RegisterCluster(stats); err == nil {
 		t.Error("duplicate RegisterCluster returned nil, want an error")
 	}
+}
+
+// textFormat is the exposition format promhttp negotiated for every scraper
+// we have: text 0.0.4, with the name-escaping scheme the scraper asked for
+// (underscores when it names none). A Prometheus 3 server fails a scrape whose
+// content type is missing or invalid, so the header is part of the contract.
+const textFormat = "text/plain; version=0.0.4; charset=utf-8; escaping="
+
+// prometheus3Accept is the Accept header a Prometheus 3 server sends by
+// default.
+const prometheus3Accept = "application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.5," +
+	"application/openmetrics-text;version=0.0.1;q=0.4,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.3," +
+	"text/plain;version=0.0.4;q=0.2,*/*;q=0.1"
+
+// negotiation is one scrape request and the headers it must be answered with.
+type negotiation struct {
+	name, accept, acceptEncoding string
+	wantEscaping, wantEncoding   string
 }
 
 func TestHandler_ServesTextExposition(t *testing.T) {
@@ -156,21 +188,69 @@ func TestHandler_ServesTextExposition(t *testing.T) {
 	srv := httptest.NewServer(m.Handler())
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL)
+	for _, c := range []negotiation{
+		{name: "bare request", wantEscaping: "underscores"},
+		{name: "prometheus 3", accept: prometheus3Accept, wantEscaping: "allow-utf-8"},
+		{name: "prometheus 3 gzip", accept: prometheus3Accept, acceptEncoding: "gzip", wantEscaping: "allow-utf-8", wantEncoding: "gzip"},
+		{name: "text with escaping", accept: "text/plain;version=0.0.4;escaping=dots", wantEscaping: "dots"},
+		{name: "unknown escaping ignored", accept: "text/plain;escaping=bogus", wantEscaping: "underscores"},
+		{name: "gzip preferred", acceptEncoding: "deflate, gzip;q=0.5", wantEscaping: "underscores", wantEncoding: "gzip"},
+		{name: "gzip refused", acceptEncoding: "gzip;q=0", wantEscaping: "underscores"},
+		{name: "identity preferred", acceptEncoding: "identity, gzip;q=0.9", wantEscaping: "underscores"},
+		{name: "any encoding", acceptEncoding: "*", wantEscaping: "underscores"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body := get(t, srv.URL, c)
+			for _, want := range []string{
+				"# TYPE continuum_http_requests_total counter\n",
+				`continuum_http_requests_total{method="GET",path="/health",status="200"} 1` + "\n",
+				"go_goroutines", // runtime collector, formerly from the global registry
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("exposition is missing %q", want)
+				}
+			}
+		})
+	}
+}
+
+// get fetches url with c's request headers, checks the content type and
+// encoding of the answer, and returns the decoded body.
+func get(t *testing.T, url string, c negotiation) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.accept != "" {
+		req.Header.Set("Accept", c.accept)
+	}
+	// Set explicitly so the transport neither adds gzip nor undoes it.
+	req.Header.Set("Accept-Encoding", c.acceptEncoding)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-
-	for _, want := range []string{
-		`continuum_http_requests_total{method="GET",path="/health",status="200"} 1`,
-		"go_goroutines", // runtime collector, formerly from the global registry
-	} {
-		if !strings.Contains(string(body), want) {
-			t.Errorf("exposition is missing %q", want)
-		}
+	if got, want := resp.Header.Get("Content-Type"), textFormat+c.wantEscaping; got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
 	}
+	if got := resp.Header.Get("Content-Encoding"); got != c.wantEncoding {
+		t.Errorf("Content-Encoding = %q, want %q", got, c.wantEncoding)
+	}
+	var r io.Reader = resp.Body
+	if c.wantEncoding == "gzip" {
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = gz
+	}
+	body, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 func TestRegisterHints_ReadsAtScrape(t *testing.T) {
@@ -180,22 +260,15 @@ func TestRegisterHints_ReadsAtScrape(t *testing.T) {
 	if err := m.RegisterHints(func() map[string]int { return pending }, func() map[string]int { return lost }); err != nil {
 		t.Fatal(err)
 	}
-	want := `
-		# HELP continuum_hints_lost_total Hints for a target node dropped undelivered (cap eviction or TTL expiry)
-		# TYPE continuum_hints_lost_total counter
-		continuum_hints_lost_total{node="n3"} 7
-		# HELP continuum_hints_pending Hints buffered for a target node, awaiting delivery
-		# TYPE continuum_hints_pending gauge
-		continuum_hints_pending{node="n2"} 3
-	`
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(want), "continuum_hints_pending", "continuum_hints_lost_total"); err != nil {
-		t.Errorf("first scrape: %v", err)
-	}
+	assertSamples(t, m, map[string]float64{
+		`continuum_hints_lost_total{node="n3"}`: 7,
+		`continuum_hints_pending{node="n2"}`:    3,
+	})
 
 	// Delivered hints disappear from pending on the next scrape.
 	pending = map[string]int{}
-	if n, err := testutil.GatherAndCount(m.reg, "continuum_hints_pending"); err != nil || n != 0 {
-		t.Errorf("pending series after delivery = %d (%v), want 0", n, err)
+	if n := seriesCount(scrape(t, m), "continuum_hints_pending"); n != 0 {
+		t.Errorf("pending series after delivery = %d, want 0", n)
 	}
 }
 
@@ -207,18 +280,12 @@ func TestAntiEntropyEvents(t *testing.T) {
 	m.VnodeSynced("repaired", 1)
 	m.TombstonesPurged(3)
 
-	if got := testutil.ToFloat64(m.aeVnodeSyncs.WithLabelValues("repaired")); got != 2 {
-		t.Errorf("repaired syncs = %v, want 2", got)
-	}
-	if got := testutil.ToFloat64(m.aeVnodeSyncs.WithLabelValues("in_sync")); got != 1 {
-		t.Errorf("in_sync syncs = %v, want 1", got)
-	}
-	if got := testutil.ToFloat64(m.aeKeysPushed); got != 5 {
-		t.Errorf("keys pushed = %v, want 5", got)
-	}
-	if got := testutil.ToFloat64(m.aeTombstonesGCd); got != 3 {
-		t.Errorf("tombstones purged = %v, want 3", got)
-	}
+	assertSamples(t, m, map[string]float64{
+		`continuum_antientropy_vnode_syncs_total{result="repaired"}`: 2,
+		`continuum_antientropy_vnode_syncs_total{result="in_sync"}`:  1,
+		"continuum_antientropy_keys_pushed_total":                    5,
+		"continuum_antientropy_tombstones_purged_total":              3,
+	})
 }
 
 func TestWALEvents(t *testing.T) {
@@ -229,32 +296,17 @@ func TestWALEvents(t *testing.T) {
 	m.WALFsynced(2, 3*time.Millisecond)
 	m.WALRotated()
 
-	if got := testutil.ToFloat64(m.walAppends); got != 2 {
-		t.Errorf("appends = %v, want 2", got)
-	}
-	if got := testutil.ToFloat64(m.walBytes); got != 50 {
-		t.Errorf("bytes = %v, want 50", got)
-	}
-	if got := testutil.ToFloat64(m.walRotations); got != 1 {
-		t.Errorf("rotations = %v, want 1", got)
-	}
-	assertHistogram(t, m.walFsync, 1, 0.003)
-	assertHistogram(t, m.walBatch, 1, 2)
-}
-
-// assertHistogram checks a histogram's sample count and sum.
-func assertHistogram(t *testing.T, h prometheus.Histogram, count uint64, sum float64) {
-	t.Helper()
-	var pb dto.Metric
-	if err := h.Write(&pb); err != nil {
-		t.Fatal(err)
-	}
-	if got := pb.GetHistogram().GetSampleCount(); got != count {
-		t.Errorf("sample count = %d, want %d", got, count)
-	}
-	if got := pb.GetHistogram().GetSampleSum(); got != sum {
-		t.Errorf("sample sum = %v, want %v", got, sum)
-	}
+	assertSamples(t, m, map[string]float64{
+		"continuum_wal_appends_total":                       2,
+		"continuum_wal_append_bytes_total":                  50,
+		"continuum_wal_segment_rotations_total":             1,
+		"continuum_wal_fsync_duration_seconds_count":        1,
+		"continuum_wal_fsync_duration_seconds_sum":          0.003,
+		"continuum_wal_group_commit_records_count":          1,
+		"continuum_wal_group_commit_records_sum":            2,
+		`continuum_wal_group_commit_records_bucket{le="1"}`: 0,
+		`continuum_wal_group_commit_records_bucket{le="2"}`: 1,
+	})
 }
 
 func TestStoreEvents(t *testing.T) {
@@ -267,29 +319,17 @@ func TestStoreEvents(t *testing.T) {
 	m.Flushed(4096, 10*time.Millisecond)
 	m.Compacted(4, 1, 2, 50*time.Millisecond)
 	m.Compacted(2, 0, 5, 50*time.Millisecond)
-
-	assertHistogram(t, m.flushDuration, 1, 0.01)
-	assertHistogram(t, m.compDuration, 2, 0.1)
-	for _, c := range []struct {
-		name string
-		got  prometheus.Counter
-		want float64
-	}{
-		{"flush bytes", m.flushBytes, 4096},
-		{"tables in", m.compTablesIn, 6},
-		{"tables out", m.compTablesOut, 1},
-		{"tombstones dropped", m.compTombstones, 7},
-	} {
-		if got := testutil.ToFloat64(c.got); got != c.want {
-			t.Errorf("%s = %v, want %v", c.name, got, c.want)
-		}
-	}
 	tables = 5
-	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(`
-		# HELP continuum_store_tables SSTables currently attached to the store
-		# TYPE continuum_store_tables gauge
-		continuum_store_tables 5
-	`), "continuum_store_tables"); err != nil {
-		t.Error(err)
-	}
+
+	assertSamples(t, m, map[string]float64{
+		"continuum_flush_duration_seconds_count":        1,
+		"continuum_flush_duration_seconds_sum":          0.01,
+		"continuum_compaction_duration_seconds_count":   2,
+		"continuum_compaction_duration_seconds_sum":     0.1,
+		"continuum_flush_bytes_total":                   4096,
+		"continuum_compaction_tables_in_total":          6,
+		"continuum_compaction_tables_out_total":         1,
+		"continuum_compaction_tombstones_dropped_total": 7,
+		"continuum_store_tables":                        5,
+	})
 }
