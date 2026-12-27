@@ -249,6 +249,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		n.hints.SetLossHandler(h.OnHintLoss)
 	}
 	n.acceptor = openAcceptor(cfg.dataDir)
+	n.acceptor.SetObserver(n.metrics)
 	h.SetPaxosAcceptor(n.acceptor)
 	n.handler = h
 }

@@ -213,6 +213,7 @@ func (h *Handler) postPaxos(address, path string, body, out any) error {
 // off the round's latency — the reason contended rounds piled up before.
 // The second return is the highest rejecting ballot seen (zero if none).
 func (h *Handler) preparePhase(key string, b paxos.Ballot, replicas []*ring.Node, majority int) (promised []prepareResponse, higher paxos.Ballot) {
+	defer h.observePhase(PaxosPhasePrepare, time.Now())
 	results := make(chan *prepareResponse, len(replicas))
 	rejected := make(chan paxos.Ballot, len(replicas))
 	for _, n := range replicas {
@@ -276,6 +277,7 @@ func drainHighest(ch <-chan paxos.Ballot) (higher paxos.Ballot) {
 // when every replica has answered); returns the ack count and the highest
 // rejecting ballot.
 func (h *Handler) proposePhase(m paxos.Mutation, replicas []*ring.Node, majority int) (acks int, higher paxos.Ballot) {
+	defer h.observePhase(PaxosPhasePropose, time.Now())
 	results := make(chan *paxos.Promise, len(replicas))
 	for _, n := range replicas {
 		go func(n *ring.Node) { results <- h.sendPropose(n, m) }(n)
@@ -318,6 +320,7 @@ func (h *Handler) sendPropose(n *ring.Node, m paxos.Mutation) *paxos.Promise {
 // itself is already durable in the accept quorum, so a missed commit can
 // always be finished by a later round's prepare.
 func (h *Handler) commitPhase(m paxos.Mutation, replicas []*ring.Node, majority int) (acks int) {
+	defer h.observePhase(PaxosPhaseCommit, time.Now())
 	results := make(chan replicaResult, len(replicas))
 	for _, n := range replicas {
 		go func(n *ring.Node) {
@@ -392,7 +395,17 @@ func (h *Handler) finishRound(acc paxos.Mutation, b paxos.Ballot, replicas []*ri
 	if acks < majority {
 		return false
 	}
-	return h.commitPhase(m, replicas, majority) >= majority
+	if h.commitPhase(m, replicas, majority) < majority {
+		return false
+	}
+	h.observer.InFlightRoundFinished()
+	return true
+}
+
+// observePhase reports a coordinator phase that began at start. Deferred
+// with time.Now() at the top of each phase.
+func (h *Handler) observePhase(phase string, start time.Time) {
+	h.observer.PaxosPhase(phase, time.Since(start))
 }
 
 // committedSurvivors dominance-merges the committed entries carried by the
@@ -446,10 +459,16 @@ func (h *Handler) casReplicas(key string) ([]*ring.Node, int, bool) {
 // with bounded retries under contention. incoming is the client's
 // precondition clock context ("expect no current value" when empty).
 func (h *Handler) paxosCAS(w http.ResponseWriter, key string, incoming store.VectorClockVersion, wr keyWrite) {
+	h.observer.CASFinished(h.runCAS(w, key, incoming, wr))
+}
+
+// runCAS is paxosCAS's body. It writes the client response and returns the
+// request's outcome, one of the CAS* constants.
+func (h *Handler) runCAS(w http.ResponseWriter, key string, incoming store.VectorClockVersion, wr keyWrite) string {
 	replicas, majority, ok := h.casReplicas(key)
 	if !ok {
 		http.Error(w, errNoNodes, http.StatusServiceUnavailable)
-		return
+		return CASUnavailable
 	}
 
 	// The write's version is deterministic across attempts (client clocks
@@ -468,19 +487,21 @@ func (h *Handler) paxosCAS(w http.ResponseWriter, key string, incoming store.Vec
 		if attempt > 0 {
 			time.Sleep(time.Duration(10+attempt*20) * time.Millisecond)
 		}
-		if h.casAttempt(w, key, version, wr, replicas, majority, &proposed) {
-			return
+		if outcome := h.casAttempt(w, key, version, wr, replicas, majority, &proposed); outcome != "" {
+			return outcome
 		}
 	}
 	http.Error(w, errCASContended, http.StatusServiceUnavailable)
+	return CASContended
 }
 
-// casAttempt runs one paxos round for a conditional write. It returns true
-// once it has written the client response (success or a terminal error), and
-// false when the round was outpaced by a higher ballot and should be retried
-// with a fresh one. proposed is threaded across attempts so a precondition
-// failure after this request has ever proposed degrades to a retryable 503.
-func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.VectorClockVersion, wr keyWrite, replicas []*ring.Node, majority int, proposed *bool) (done bool) {
+// casAttempt runs one paxos round for a conditional write. Once it has
+// written the client response (success or a terminal error) it returns the
+// request's outcome; it returns "" when the round was outpaced by a higher
+// ballot and should be retried with a fresh one. proposed is threaded across
+// attempts so a precondition failure after this request has ever proposed
+// degrades to a retryable 503.
+func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.VectorClockVersion, wr keyWrite, replicas []*ring.Node, majority int, proposed *bool) (outcome string) {
 	ballot := h.nextBallot()
 	promises, higher := h.preparePhase(key, ballot, replicas, majority)
 	if len(promises) < majority {
@@ -493,11 +514,10 @@ func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.Ve
 	// it is success; otherwise the client retries against the settled state.
 	if acc := pendingAccepted(promises); acc != nil {
 		if h.finishRound(*acc, ballot, replicas, majority) && mutationMatches(*acc, version, wr) {
-			h.casSucceeded(w, version)
-		} else {
-			http.Error(w, errCASInFlight, http.StatusServiceUnavailable)
+			return h.casSucceeded(w, version)
 		}
-		return true
+		http.Error(w, errCASInFlight, http.StatusServiceUnavailable)
+		return CASInFlight
 	}
 
 	survivors := committedSurvivors(promises)
@@ -507,8 +527,7 @@ func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.Ve
 	// committed sibling carries this request's exact version and value, so
 	// it is provably this write: report success.
 	if casCommittedHere(survivors, version, wr) {
-		h.casSucceeded(w, version)
-		return true
+		return h.casSucceeded(w, version)
 	}
 
 	// Precondition: the write's version must strictly dominate every
@@ -516,8 +535,7 @@ func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.Ve
 	// semantics as before, but against quorum-merged state instead of one
 	// primary's local view.
 	if !casPreconditionHolds(survivors, version) {
-		h.casPreconditionFailed(w, *proposed)
-		return true
+		return h.casPreconditionFailed(w, *proposed)
 	}
 
 	m := paxos.Mutation{Key: key, Value: wr.value, Deleted: wr.deleted, Clocks: version.Clocks, Ballot: ballot}
@@ -531,41 +549,42 @@ func (h *Handler) casAttempt(w http.ResponseWriter, key string, version store.Ve
 		// Decided but under-applied: a later round will finish it, but this
 		// client cannot be told it committed durably everywhere.
 		http.Error(w, errFailedWrite, http.StatusServiceUnavailable)
-		return true
+		return CASUnavailable
 	}
-	h.casSucceeded(w, version)
-	return true
+	return h.casSucceeded(w, version)
 }
 
 // retryOrFail handles a phase that fell short of majority: a higher observed
 // ballot means a concurrent round outpaced us, so observe it and signal a
-// retry (done=false); otherwise the quorum is genuinely unavailable and we
-// write a retryable 503 (done=true).
-func (h *Handler) retryOrFail(w http.ResponseWriter, higher paxos.Ballot) (done bool) {
+// retry (""); otherwise the quorum is genuinely unavailable and we write a
+// retryable 503 (CASUnavailable).
+func (h *Handler) retryOrFail(w http.ResponseWriter, higher paxos.Ballot) (outcome string) {
 	if !higher.IsZero() {
 		h.observeBallot(higher)
-		return false
+		return ""
 	}
 	http.Error(w, errCASUnavailable, http.StatusServiceUnavailable)
-	return true
+	return CASUnavailable
 }
 
 // casSucceeded writes the 204 for a committed conditional write, returning
 // the write's clock so the client can chain the next CAS or session read.
-func (h *Handler) casSucceeded(w http.ResponseWriter, version store.VectorClockVersion) {
+func (h *Handler) casSucceeded(w http.ResponseWriter, version store.VectorClockVersion) (outcome string) {
 	setSessionClockHeader(w, version.Clocks)
 	w.WriteHeader(http.StatusNoContent)
+	return CASCommitted
 }
 
 // casPreconditionFailed reports a failed precondition: 412 when no side
 // effect is possible, or a retryable 503 once this request has proposed and
 // its mutation may have committed and been superseded since.
-func (h *Handler) casPreconditionFailed(w http.ResponseWriter, proposed bool) {
+func (h *Handler) casPreconditionFailed(w http.ResponseWriter, proposed bool) (outcome string) {
 	if proposed {
 		http.Error(w, errCASUnavailable, http.StatusServiceUnavailable)
-		return
+		return CASUnavailable
 	}
 	http.Error(w, errCASConflict, http.StatusPreconditionFailed)
+	return CASPreconditionFailed
 }
 
 // mutationMatches reports whether an accepted mutation is this request's

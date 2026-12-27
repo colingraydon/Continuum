@@ -19,6 +19,30 @@ type recordingObserver struct {
 	mu       sync.Mutex
 	requests []observedRequest
 	lookups  int
+	outcomes []string
+	phases   map[string]int
+	finished int
+}
+
+func (o *recordingObserver) CASFinished(outcome string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.outcomes = append(o.outcomes, outcome)
+}
+
+func (o *recordingObserver) PaxosPhase(phase string, _ time.Duration) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.phases == nil {
+		o.phases = map[string]int{}
+	}
+	o.phases[phase]++
+}
+
+func (o *recordingObserver) InFlightRoundFinished() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.finished++
 }
 
 func (o *recordingObserver) HTTPRequest(method, route string, status int, _ time.Duration) {

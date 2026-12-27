@@ -16,6 +16,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/colingraydon/continuum/api"
+	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/sstable"
 )
@@ -41,6 +43,13 @@ type Metrics struct {
 	compTablesIn    prometheus.Counter
 	compTablesOut   prometheus.Counter
 	compTombstones  prometheus.Counter
+	// The paxos series have fixed label sets, so their children are created
+	// up front: every series is exported from startup at zero, and an event
+	// is a map lookup rather than a label hash.
+	casOutcomes   map[string]prometheus.Counter
+	paxosPhases   map[string]prometheus.Observer
+	paxosVotes    map[string][2]prometheus.Counter // [rejected, granted]
+	paxosInFlight prometheus.Counter
 }
 
 // New returns Metrics on a fresh registry that also carries the Go runtime
@@ -123,6 +132,7 @@ func New() (*Metrics, error) {
 			Help: "Aged tombstones compaction removed at the bottom of the LSM",
 		}),
 	}
+	pv := m.newPaxosSeries()
 	for _, c := range []prometheus.Collector{
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -130,6 +140,7 @@ func New() (*Metrics, error) {
 		m.aeVnodeSyncs, m.aeKeysPushed, m.aeTombstonesGCd,
 		m.walAppends, m.walBytes, m.walFsync, m.walBatch, m.walRotations,
 		m.flushDuration, m.flushBytes, m.compDuration, m.compTablesIn, m.compTablesOut, m.compTombstones,
+		pv.cas, pv.phases, pv.votes, m.paxosInFlight,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
@@ -174,6 +185,83 @@ func (m *Metrics) WALFsynced(records int, elapsed time.Duration) {
 
 // WALRotated records one WAL segment rotation. It implements wal.Observer.
 func (m *Metrics) WALRotated() { m.walRotations.Inc() }
+
+// paxosVecs holds the paxos vectors for registration; Metrics keeps only
+// their pre-created children.
+type paxosVecs struct {
+	cas    *prometheus.CounterVec
+	phases *prometheus.HistogramVec
+	votes  *prometheus.CounterVec
+}
+
+// newPaxosSeries builds the paxos series and fills m's child maps.
+func (m *Metrics) newPaxosSeries() paxosVecs {
+	v := paxosVecs{
+		cas: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "continuum_paxos_cas_requests_total",
+			Help: "Conditional writes coordinated by this node, by outcome (committed, precondition_failed, unavailable, contended, in_flight)",
+		}, []string{"outcome"}),
+		phases: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "continuum_paxos_phase_duration_seconds",
+			Help:    "Time for a coordinator paxos phase to reach a majority or hear from every replica, by phase (prepare, propose, commit)",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"phase"}),
+		votes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "continuum_paxos_acceptor_votes_total",
+			Help: "Prepares and accepts this node's acceptor answered, by phase (prepare, accept) and result (granted, rejected)",
+		}, []string{"phase", "result"}),
+	}
+	m.paxosInFlight = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "continuum_paxos_inflight_rounds_finished_total",
+		Help: "Rounds this node committed on behalf of another coordinator's accepted but unfinished write",
+	})
+	m.casOutcomes = map[string]prometheus.Counter{}
+	for _, o := range []string{api.CASCommitted, api.CASPreconditionFailed, api.CASUnavailable, api.CASContended, api.CASInFlight} {
+		m.casOutcomes[o] = v.cas.WithLabelValues(o)
+	}
+	m.paxosPhases = map[string]prometheus.Observer{}
+	for _, p := range []string{api.PaxosPhasePrepare, api.PaxosPhasePropose, api.PaxosPhaseCommit} {
+		m.paxosPhases[p] = v.phases.WithLabelValues(p)
+	}
+	m.paxosVotes = map[string][2]prometheus.Counter{}
+	for _, p := range []string{paxos.PhasePrepare, paxos.PhaseAccept} {
+		m.paxosVotes[p] = [2]prometheus.Counter{v.votes.WithLabelValues(p, "rejected"), v.votes.WithLabelValues(p, "granted")}
+	}
+	return v
+}
+
+// CASFinished records one conditional write's outcome. It implements
+// api.Observer.
+func (m *Metrics) CASFinished(outcome string) {
+	if c, ok := m.casOutcomes[outcome]; ok {
+		c.Inc()
+	}
+}
+
+// PaxosPhase records one coordinator phase's latency. It implements
+// api.Observer.
+func (m *Metrics) PaxosPhase(phase string, elapsed time.Duration) {
+	if h, ok := m.paxosPhases[phase]; ok {
+		h.Observe(elapsed.Seconds())
+	}
+}
+
+// InFlightRoundFinished records one round finished for another coordinator.
+// It implements api.Observer.
+func (m *Metrics) InFlightRoundFinished() { m.paxosInFlight.Inc() }
+
+// PaxosVote records one acceptor vote. It implements paxos.Observer.
+func (m *Metrics) PaxosVote(phase string, granted bool) {
+	c, ok := m.paxosVotes[phase]
+	if !ok {
+		return
+	}
+	if granted {
+		c[1].Inc()
+	} else {
+		c[0].Inc()
+	}
+}
 
 // storageWorkBuckets spans flush and compaction times: 1ms to ~16s.
 var storageWorkBuckets = prometheus.ExponentialBuckets(0.001, 2, 15)

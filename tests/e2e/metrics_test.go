@@ -95,14 +95,15 @@ func TestProcessMetricsReportAntiEntropy(t *testing.T) {
 	}
 }
 
-// TestProcessMetricsReportStorageInternals writes to a persistent node whose
-// memtable flushes on every write, and checks that the storage engine's
-// series are on /metrics, which proves main wires the store and its WAL to
-// the node's registry.
-func TestProcessMetricsReportStorageInternals(t *testing.T) {
+// TestProcessMetricsReportNodeInternals writes, plain and conditional, to a
+// persistent node whose memtable flushes on every write, and checks that the
+// storage engine's and paxos's series are on /metrics, which proves main
+// wires the store, its WAL, the CAS coordinator and the acceptor to the
+// node's registry.
+func TestProcessMetricsReportNodeInternals(t *testing.T) {
 	n := startNode(t, "DATA_DIR="+t.TempDir(), "MEMTABLE_MAX_BYTES=1")
 	n.registerPeer(t, n)
-	for _, k := range []string{"k1", "k2"} {
+	for _, k := range []string{"k1", "k2", "cas?cas=true"} {
 		if code := n.put(t, k, "v"); code != http.StatusNoContent {
 			t.Fatalf("PUT %s: %d", k, code)
 		}
@@ -123,6 +124,10 @@ func TestProcessMetricsReportStorageInternals(t *testing.T) {
 		"continuum_compaction_tables_out_total",
 		"continuum_compaction_tombstones_dropped_total",
 		"continuum_store_tables",
+		"continuum_paxos_cas_requests_total",
+		"continuum_paxos_phase_duration_seconds",
+		"continuum_paxos_inflight_rounds_finished_total",
+		"continuum_paxos_acceptor_votes_total",
 	)
 	for _, zero := range []string{
 		"continuum_wal_appends_total 0\n",
@@ -131,6 +136,15 @@ func TestProcessMetricsReportStorageInternals(t *testing.T) {
 	} {
 		if strings.Contains(body, zero) {
 			t.Errorf("/metrics shows %q after durable PUTs", strings.TrimSpace(zero))
+		}
+	}
+	for _, want := range []string{
+		`continuum_paxos_cas_requests_total{outcome="committed"} 1`,
+		`continuum_paxos_phase_duration_seconds_count{phase="commit"} 1`,
+		`continuum_paxos_acceptor_votes_total{phase="accept",result="granted"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics is missing %q after one CAS write", want)
 		}
 	}
 }

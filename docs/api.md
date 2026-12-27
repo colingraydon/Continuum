@@ -306,3 +306,7 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_compaction_tables_out_total` | Counter | SSTables compaction wrote (one per round, or none when every entry was dropped) |
 | `continuum_compaction_tombstones_dropped_total` | Counter | Aged tombstones compaction removed at the bottom of the LSM |
 | `continuum_store_tables` | Gauge | SSTables currently attached to the store. A count that keeps climbing means compaction is falling behind flushes |
+| `continuum_paxos_cas_requests_total` | Counter | Conditional writes this node coordinated, by `outcome`: `committed` (204), `precondition_failed` (412), `unavailable` (503: no majority, an under-applied commit, or a precondition failure after proposing), `contended` (503 after every attempt lost to a higher ballot), `in_flight` (503 after finishing another coordinator's round) |
+| `continuum_paxos_phase_duration_seconds` | Histogram | Time for each coordinator paxos phase to reach a majority, by `phase`: `prepare`, `propose`, `commit`. Serial reads report their prepare |
+| `continuum_paxos_inflight_rounds_finished_total` | Counter | Rounds this node committed on behalf of another coordinator's accepted but unfinished write |
+| `continuum_paxos_acceptor_votes_total` | Counter | Prepares and accepts this node's acceptor answered, by `phase` (`prepare`, `accept`) and `result` (`granted`, `rejected`: a higher ballot was already promised) |

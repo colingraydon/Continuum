@@ -139,6 +139,23 @@ full vector clock version, and ballot. So *any* coordinator that learns it
 from a promise can finish the round verbatim. Re-commit is idempotent,
 because an equal clock merges as an idempotent write and is dropped.
 
+### Metrics
+
+Each conditional write counts once in `continuum_paxos_cas_requests_total`
+on the coordinator, by `outcome`: `committed` (204), `precondition_failed`
+(412), `unavailable` (503: no majority answered, the commit reached too few
+replicas, or a precondition failed after this request had proposed),
+`contended` (503 after every attempt lost to a higher ballot), or
+`in_flight` (503 after finishing another coordinator's round).
+`continuum_paxos_phase_duration_seconds` times each prepare, propose and
+commit phase to its majority, serial reads included, and
+`continuum_paxos_inflight_rounds_finished_total` counts the rounds finished
+on behalf of another coordinator. On the replica side,
+`continuum_paxos_acceptor_votes_total` counts each prepare and accept the
+acceptor answered, `granted` or `rejected`. A rising `contended` or
+`rejected` share means coordinators are racing on the same keys. See
+[Operations](operations.md#prometheus-metrics).
+
 ## Safety notes and edge cases
 
 - Promise durability. The acceptor fsyncs every state change before it
