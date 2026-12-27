@@ -90,6 +90,7 @@ checker verifies that the history is per-key linearizable. See
 | `LinearizableCASAcrossPartition` | inbound blackhole 6s | The isolated node cannot assemble a majority (quorum denominators include dead members), so its rounds fail closed; history stays linearizable through heal |
 | `RemoteDCOutage_LocalQuorumStaysAvailable` | blackhole a whole DC (3 processes) | `local_quorum` keeps serving from the surviving DC while a cluster-wide quorum 503s; writes accepted during the outage reach the remote DC after heal |
 | `RemoteDCOutage_DefaultConsistencyStaysAvailable` | blackhole a whole DC, with `WRITE_QUORUM`/`READ_QUORUM` unset | Writes and reads with no `?consistency=` keep serving (the multi-DC default is `local_quorum`) while an explicit `quorum` 503s |
+| `SeedJoin` | a 4th node joins with only `SEED_NODES`; subtests for RF=3, RF=1, the seed blackholed for the first 5s, and `SEED_NODES` with spaces and empty entries | The joiner finds the cluster without re-registration, leaves bootstrapping within the 30s grace, and serves every key it replicates, also at `consistency=one`. Skipped until #183 (seed bootstrap uses the joiner's gossip port) and #184 (non-primary ranges under-replicated after a join) are fixed |
 
 ## Findings the harness surfaced
 
