@@ -34,19 +34,14 @@ func TestFault_SeedJoin(t *testing.T) {
 		// blockSeed, when set, blackholes the seed for this long after the
 		// joiner starts, so its first bootstrap datagrams are lost.
 		blockSeed time.Duration
-		// skip names the open issues that make the case fail today.
-		skip string
 	}{
-		{name: "RF3", rf: 3, seeds: plainSeed, skip: "#183, #184"},
+		{name: "RF3", rf: 3, seeds: plainSeed},
 		{name: "RF1_RangeHandedOver", rf: 1, seeds: plainSeed},
-		{name: "SeedUnreachableAtStart", rf: 3, seeds: plainSeed, blockSeed: 5 * time.Second, skip: "#183, #184"},
-		{name: "SpacesAndEmptyEntries", rf: 3, seeds: func(s string) string { return " " + s + ", ," }, skip: "#183, #184"},
+		{name: "SeedUnreachableAtStart", rf: 3, seeds: plainSeed, blockSeed: 5 * time.Second},
+		{name: "SpacesAndEmptyEntries", rf: 3, seeds: func(s string) string { return " " + s + ", ," }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skip != "" {
-				t.Skipf("seed join is broken in the harness: see %s", tc.skip)
-			}
 			c := newCluster(t, clusterConfig{replicationFactor: tc.rf, syncIntervalMS: 600_000})
 			seed := c.nodes[0]
 			keys := writeSeedJoinKeys(t, c)

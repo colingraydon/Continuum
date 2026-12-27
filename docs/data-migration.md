@@ -4,7 +4,7 @@
 
 ## Overview
 
-When the cluster topology changes, keys need to move. A new node must acquire the keys in its primary vnode ranges before it can serve reads. A departing node must transfer its keys to successors before it goes offline. Data flows in opposite directions in these two scenarios: the node pulls on join and pushes on leave.
+When the cluster topology changes, keys need to move. A new node must acquire the keys in every vnode range it will replicate before it can serve reads. A departing node must transfer its keys to successors before it goes offline. Data flows in opposite directions in these two scenarios: the node pulls on join and pushes on leave.
 
 ## How It Works
 
@@ -16,7 +16,7 @@ When a new node starts with `SEED_NODES` set, it marks itself as bootstrapping a
 2. Existing nodes see the new node as bootstrapping and exclude it from coordinator-role read replica sets.
 3. The new node starts accepting replica sub-requests (`X-Proxied-From`), so it can receive writes during migration.
 4. The new node waits until it has learned at least one peer. It resends the bootstrap datagram to the seeds every second while it waits, because the first datagram can be lost or answered late. With only itself on the ring, the node would find no one to pull from. If no peer answers within 30 seconds, the node concludes it is the first node and serves standalone.
-5. The new node calls `handler.Bootstrap()`, which identifies its primary vnode ranges from the ring. The sources for each range are the nodes that held it before the join: its replica set on a copy of the ring without the new node. That set includes the old owner, which gives the range up. At RF=1 the old owner is the only copy. For each range and bucket, the node issues `GET /sync/bucket-keys` followed by `POST /sync/keys` to each source, to pull all entries in those ranges. A non-200 reply counts as a failure.
+5. The new node calls `handler.Bootstrap()`, which identifies every vnode range it will replicate from the ring: the ranges where it is primary and the ranges where it is a later replica. At RF>1 it needs both, because the peer that it pushes out of a range evicts its copy when the flag clears, whatever the new node's position in that range. The sources for each range are the nodes that held it before the join: its replica set on a copy of the ring without the new node. That set includes the old owner, which gives the range up. At RF=1 the old owner is the only copy. For each range and bucket, the node issues `GET /sync/bucket-keys` followed by `POST /sync/keys` to each source, to pull all entries in those ranges. A non-200 reply counts as a failure.
 6. Pulled entries are merged into the local store through the standard vector clock path.
 7. If a pull from any source fails, the node retries that range with backoff (0.5 s, doubling, capped at 10 s) until it succeeds. A source in another DC gets the cross-DC replica timeout, so a WAN round trip does not fail every attempt. It stays bootstrapping while it retries, and also if it shuts down before every range is pulled. Peers evict the handed-over ranges when the flag clears, so clearing it early would lose them.
 8. On completion, the node calls `ml.SetBootstrapping(selfID, false)`, and gossip propagates the state change.
@@ -44,11 +44,11 @@ While bootstrapping, the node:
 - Is excluded from other nodes' read replica sets
 - Is excluded from paxos CAS quorum voting, while still counting toward the quorum denominator, like dead members
 
-When bootstrapping clears, each peer that receives the `MemberBootstrapped` gossip event calls `CleanupStaleKeys`. That call evicts keys from the local store that now belong to the new node's primary vnode ranges.
+When bootstrapping clears, each peer that receives the `MemberBootstrapped` gossip event calls `CleanupStaleKeys`. That call evicts every key whose replica set no longer includes the peer, including keys where the new node is a later replica rather than the primary. This is safe only because the new node pulled all of its replica ranges before it cleared the flag (#184).
 
 ### Rejoin After a Downtime-Gate Wipe
 
-The same state machine covers a second entry point: a node whose [downtime gate](persistence.md) discarded non-empty local storage. This node marks itself bootstrapping even without `SEED_NODES` and waits for membership. Peers arrive via seeds, gossip, or re-registration. If the node is still alone after a grace period, it serves standalone. It then pulls with `BootstrapReplicaRanges()` instead of `Bootstrap()`, so it pulls the entire replica set and not just primary ranges. Failed ranges are retried the same way as on join. A fresh joiner starts owning nothing. A wiped rejoiner, though, previously vouched for everything it replicates. Letting it vote in read sets or CAS quorums with absent state serves stale history (fault-harness finding #10).
+The same state machine covers a second entry point: a node whose [downtime gate](persistence.md) discarded non-empty local storage. This node marks itself bootstrapping even without `SEED_NODES` and waits for membership. Peers arrive via seeds, gossip, or re-registration. If the node is still alone after a grace period, it serves standalone. It then pulls its entire replica set with `BootstrapReplicaRanges()`, the same ranges a joiner pulls. Failed ranges are retried the same way as on join. A wiped rejoiner previously vouched for everything it replicates. Letting it vote in read sets or CAS quorums with absent state serves stale history (fault-harness finding #10).
 
 ### Leave - Push-Based Migration
 
