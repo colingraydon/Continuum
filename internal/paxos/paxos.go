@@ -88,12 +88,13 @@ type Acceptor struct {
 	mu   sync.Mutex
 	keys map[string]*keyState
 	log  *wal.Writer // nil = memory-only (no persistence configured)
+	obs  Observer    // vote events; see SetObserver
 }
 
 // NewAcceptor returns a memory-only acceptor: promises do not survive a
 // restart. Use OpenAcceptor wherever the store itself is persistent.
 func NewAcceptor() *Acceptor {
-	return &Acceptor{keys: make(map[string]*keyState)}
+	return &Acceptor{keys: make(map[string]*keyState), obs: nopObserver{}}
 }
 
 // logRecord is one persisted state change: the full post-change state for a
@@ -120,7 +121,7 @@ func OpenAcceptor(dir string) (*Acceptor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("paxos: open log: %w", err)
 	}
-	a := &Acceptor{keys: keys, log: w}
+	a := &Acceptor{keys: keys, log: w, obs: nopObserver{}}
 
 	if err := a.compact(replayed, lastSeq); err != nil {
 		return nil, err
@@ -236,8 +237,10 @@ func (a *Acceptor) Prepare(key string, b Ballot) (Promise, error) {
 		}
 	}
 	if b.Less(st.Promised) {
+		a.obs.PaxosVote(PhasePrepare, false)
 		return Promise{OK: false, Promised: st.Promised}, nil
 	}
+	a.obs.PaxosVote(PhasePrepare, true)
 	return Promise{OK: true, Promised: st.Promised, Accepted: st.Accepted, Committed: st.Committed}, nil
 }
 
@@ -252,6 +255,7 @@ func (a *Acceptor) Accept(m Mutation) (Promise, error) {
 		a.keys[m.Key] = st
 	}
 	if m.Ballot.Less(st.Promised) {
+		a.obs.PaxosVote(PhaseAccept, false)
 		return Promise{OK: false, Promised: st.Promised}, nil
 	}
 	st.Promised = m.Ballot
@@ -260,6 +264,7 @@ func (a *Acceptor) Accept(m Mutation) (Promise, error) {
 	if err := a.persistLocked(m.Key, st); err != nil {
 		return Promise{}, err
 	}
+	a.obs.PaxosVote(PhaseAccept, true)
 	return Promise{OK: true, Promised: st.Promised}, nil
 }
 
