@@ -187,7 +187,7 @@ func TestDroppableAtBottom(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			drop, err := droppableAtBottom(tc.val, cutoff)
+			drop, _, err := droppableAtBottom(tc.val, cutoff)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}

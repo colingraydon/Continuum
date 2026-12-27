@@ -246,6 +246,6 @@ This is a quick reference of what bites as the cluster grows, roughly in order:
 
 ### Observability
 
-The store's WAL reports appends and bytes (`continuum_wal_appends_total`, `continuum_wal_append_bytes_total`), each fsync's latency (`continuum_wal_fsync_duration_seconds`), the records each fsync made durable (`continuum_wal_group_commit_records`), and segment rotations (`continuum_wal_segment_rotations_total`). See [Operations](operations.md#prometheus-metrics). The hint log and the paxos acceptor log use the same WAL code but do not report to these series.
+The store's WAL reports appends and bytes (`continuum_wal_appends_total`, `continuum_wal_append_bytes_total`), each fsync's latency (`continuum_wal_fsync_duration_seconds`), the records each fsync made durable (`continuum_wal_group_commit_records`), and segment rotations (`continuum_wal_segment_rotations_total`). Flushes report their duration and table bytes (`continuum_flush_duration_seconds`, `continuum_flush_bytes_total`), compaction reports its rounds, tables in and out, and dropped tombstones (`continuum_compaction_*`), and `continuum_store_tables` is the attached table count. See [Operations](operations.md#prometheus-metrics). The hint log and the paxos acceptor log use the same WAL code but do not report to these series.
 
 Still to add: `wal_segment_count`, `replay_duration_seconds`, `replay_records_total`, `store_keys`, `store_tombstones`, `clock_avg_size` (early warning for clock bloat).

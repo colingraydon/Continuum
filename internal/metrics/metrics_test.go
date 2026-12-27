@@ -256,3 +256,40 @@ func assertHistogram(t *testing.T, h prometheus.Histogram, count uint64, sum flo
 		t.Errorf("sample sum = %v, want %v", got, sum)
 	}
 }
+
+func TestStoreEvents(t *testing.T) {
+	m := mustNew(t)
+	tables := 3
+	if err := m.RegisterTables(func() int { return tables }); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Flushed(4096, 10*time.Millisecond)
+	m.Compacted(4, 1, 2, 50*time.Millisecond)
+	m.Compacted(2, 0, 5, 50*time.Millisecond)
+
+	assertHistogram(t, m.flushDuration, 1, 0.01)
+	assertHistogram(t, m.compDuration, 2, 0.1)
+	for _, c := range []struct {
+		name string
+		got  prometheus.Counter
+		want float64
+	}{
+		{"flush bytes", m.flushBytes, 4096},
+		{"tables in", m.compTablesIn, 6},
+		{"tables out", m.compTablesOut, 1},
+		{"tombstones dropped", m.compTombstones, 7},
+	} {
+		if got := testutil.ToFloat64(c.got); got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, got, c.want)
+		}
+	}
+	tables = 5
+	if err := testutil.GatherAndCompare(m.reg, strings.NewReader(`
+		# HELP continuum_store_tables SSTables currently attached to the store
+		# TYPE continuum_store_tables gauge
+		continuum_store_tables 5
+	`), "continuum_store_tables"); err != nil {
+		t.Error(err)
+	}
+}

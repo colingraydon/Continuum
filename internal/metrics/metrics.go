@@ -35,6 +35,12 @@ type Metrics struct {
 	walFsync        prometheus.Histogram
 	walBatch        prometheus.Histogram
 	walRotations    prometheus.Counter
+	flushDuration   prometheus.Histogram
+	flushBytes      prometheus.Counter
+	compDuration    prometheus.Histogram
+	compTablesIn    prometheus.Counter
+	compTablesOut   prometheus.Counter
+	compTombstones  prometheus.Counter
 }
 
 // New returns Metrics on a fresh registry that also carries the Go runtime
@@ -90,6 +96,32 @@ func New() (*Metrics, error) {
 			Name: "continuum_wal_segment_rotations_total",
 			Help: "Segments the store's write-ahead log closed and replaced with a new one",
 		}),
+		flushDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "continuum_flush_duration_seconds",
+			Help:    "Time to write each memtable flush to an SSTable and install it; the count is the number of flushes",
+			Buckets: storageWorkBuckets,
+		}),
+		flushBytes: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_flush_bytes_total",
+			Help: "Bytes of SSTable written by memtable flushes",
+		}),
+		compDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "continuum_compaction_duration_seconds",
+			Help:    "Time for each finished compaction round; the count is the number of rounds",
+			Buckets: storageWorkBuckets,
+		}),
+		compTablesIn: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_compaction_tables_in_total",
+			Help: "SSTables merged away by compaction",
+		}),
+		compTablesOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_compaction_tables_out_total",
+			Help: "SSTables written by compaction",
+		}),
+		compTombstones: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "continuum_compaction_tombstones_dropped_total",
+			Help: "Aged tombstones compaction removed at the bottom of the LSM",
+		}),
 	}
 	for _, c := range []prometheus.Collector{
 		collectors.NewGoCollector(),
@@ -97,6 +129,7 @@ func New() (*Metrics, error) {
 		m.httpRequests, m.httpDuration, m.ringKeyLookups,
 		m.aeVnodeSyncs, m.aeKeysPushed, m.aeTombstonesGCd,
 		m.walAppends, m.walBytes, m.walFsync, m.walBatch, m.walRotations,
+		m.flushDuration, m.flushBytes, m.compDuration, m.compTablesIn, m.compTablesOut, m.compTombstones,
 	} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
@@ -142,6 +175,23 @@ func (m *Metrics) WALFsynced(records int, elapsed time.Duration) {
 // WALRotated records one WAL segment rotation. It implements wal.Observer.
 func (m *Metrics) WALRotated() { m.walRotations.Inc() }
 
+// storageWorkBuckets spans flush and compaction times: 1ms to ~16s.
+var storageWorkBuckets = prometheus.ExponentialBuckets(0.001, 2, 15)
+
+// Flushed records one memtable flush. It implements store.Observer.
+func (m *Metrics) Flushed(tableBytes int64, elapsed time.Duration) {
+	m.flushDuration.Observe(elapsed.Seconds())
+	m.flushBytes.Add(float64(tableBytes))
+}
+
+// Compacted records one compaction round. It implements store.Observer.
+func (m *Metrics) Compacted(tablesIn, tablesOut, tombstonesDropped int, elapsed time.Duration) {
+	m.compDuration.Observe(elapsed.Seconds())
+	m.compTablesIn.Add(float64(tablesIn))
+	m.compTablesOut.Add(float64(tablesOut))
+	m.compTombstones.Add(float64(tombstonesDropped))
+}
+
 // RegisterCluster exposes ring size, membership health and key distribution,
 // read from stats at scrape time. Reading at scrape keeps them current: they
 // used to be set only inside GET /stats, so a node nobody polled reported
@@ -159,6 +209,16 @@ func (m *Metrics) RegisterBlockCache(stats func() sstable.CacheStats) error {
 		}
 	}
 	return nil
+}
+
+// RegisterTables exposes the number of SSTables the store has attached, read
+// at scrape time. A count that keeps climbing means compaction is not keeping
+// up with flushes, and reads probe more tables.
+func (m *Metrics) RegisterTables(count func() int) error {
+	return m.reg.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "continuum_store_tables",
+		Help: "SSTables currently attached to the store",
+	}, func() float64 { return float64(count()) }))
 }
 
 // RegisterHints exposes the hint store per target node, read at scrape time:

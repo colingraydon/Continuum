@@ -95,14 +95,17 @@ func TestProcessMetricsReportAntiEntropy(t *testing.T) {
 	}
 }
 
-// TestProcessMetricsReportStorageInternals writes to a persistent node and
-// checks that the storage engine's series are on /metrics, which proves main
-// wires the store's WAL to the node's registry.
+// TestProcessMetricsReportStorageInternals writes to a persistent node whose
+// memtable flushes on every write, and checks that the storage engine's
+// series are on /metrics, which proves main wires the store and its WAL to
+// the node's registry.
 func TestProcessMetricsReportStorageInternals(t *testing.T) {
-	n := startNode(t, "DATA_DIR="+t.TempDir())
+	n := startNode(t, "DATA_DIR="+t.TempDir(), "MEMTABLE_MAX_BYTES=1")
 	n.registerPeer(t, n)
-	if code := n.put(t, "k", "v"); code != http.StatusNoContent {
-		t.Fatalf("PUT: %d", code)
+	for _, k := range []string{"k1", "k2"} {
+		if code := n.put(t, k, "v"); code != http.StatusNoContent {
+			t.Fatalf("PUT %s: %d", k, code)
+		}
 	}
 
 	body := scrape(t, n)
@@ -113,9 +116,22 @@ func TestProcessMetricsReportStorageInternals(t *testing.T) {
 		"continuum_wal_fsync_duration_seconds",
 		"continuum_wal_group_commit_records",
 		"continuum_wal_segment_rotations_total",
+		"continuum_flush_duration_seconds",
+		"continuum_flush_bytes_total",
+		"continuum_compaction_duration_seconds",
+		"continuum_compaction_tables_in_total",
+		"continuum_compaction_tables_out_total",
+		"continuum_compaction_tombstones_dropped_total",
+		"continuum_store_tables",
 	)
-	if strings.Contains(body, "continuum_wal_appends_total 0\n") {
-		t.Error("continuum_wal_appends_total is 0 after a durable PUT")
+	for _, zero := range []string{
+		"continuum_wal_appends_total 0\n",
+		"continuum_flush_duration_seconds_count 0\n",
+		"continuum_store_tables 0\n",
+	} {
+		if strings.Contains(body, zero) {
+			t.Errorf("/metrics shows %q after durable PUTs", strings.TrimSpace(zero))
+		}
 	}
 }
 
