@@ -8,10 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/colingraydon/continuum/internal/gossip"
-	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 )
 
@@ -101,11 +99,8 @@ func fakeScanNode(t *testing.T, items []ScanItem) string {
 
 func newScanHandler(t *testing.T) (*Handler, *gossip.MemberList) {
 	t.Helper()
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("self", "localhost", nil)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
-	return h, ml
+	h := newTestHandler(t, withoutRingWiring())
+	return h, h.memberList
 }
 
 func clk(n string, c uint64) map[string]uint64 { return map[string]uint64{n: c} }
@@ -273,9 +268,7 @@ func TestScanKeysLocalModeStoreError(t *testing.T) {
 		t.Fatalf("corrupt: %v", err)
 	}
 
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("self", "localhost", nil)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	h := newTestHandler(t, withStore(s), withoutRingWiring())
 
 	req := httptest.NewRequest(http.MethodGet, "/keys?prefix=le-", nil)
 	req.Header.Set(headerXProxiedFrom, "test-peer")

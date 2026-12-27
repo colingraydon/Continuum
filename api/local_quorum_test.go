@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 // okReplica is a stand-in replica that accepts writes and serves an empty read.
@@ -64,15 +63,11 @@ func newMultiDCHandlerWithDefault(t *testing.T, localUp, remoteUp bool, dflt str
 		remote = okReplica(t)
 	}
 
-	r := ring.NewRing(10)
+	h := newTestHandler(t, withQuorum(6, 4, 4), withConfig(func(c *HandlerConfig) {
+		c.SelfDC, c.DefaultConsistency = "us-east", dflt
+	}))
+	r := h.ring
 	r.SetDCReplication(map[string]int{"us-east": 3, "eu-west": 3})
-	ml := newTestMemberList(r)
-	h := NewHandler(r, ml, store.New(), HandlerConfig{
-		SelfID: "self", SelfDC: "us-east",
-		ReplicationFactor: 6, WriteQuorum: 4, ReadQuorum: 4,
-		DefaultConsistency: dflt,
-		ReplicaTimeout:     time.Second,
-	}, nil)
 
 	r.AddZonedNodeDC("self", "localhost:8080", "us-east", "rack1", 1.0)
 	r.AddZonedNodeDC("east-2", hostOf(local), "us-east", "rack2", 1.0)
@@ -144,12 +139,8 @@ func TestRequestedQuorum_LocalLevelsRejectedWithoutDCTable(t *testing.T) {
 func TestRequestedQuorum_LocalLevelsRejectedWhenDCUnlisted(t *testing.T) {
 	// The node is labeled, but its DC carries no replicas, so it can never
 	// satisfy a local quorum.
-	r := ring.NewRing(10)
-	r.SetDCReplication(map[string]int{"eu-west": 3})
-	h := NewHandler(r, newTestMemberList(r), store.New(), HandlerConfig{
-		SelfID: "self", SelfDC: "ap-south", ReplicationFactor: 3,
-		WriteQuorum: 2, ReadQuorum: 2, ReplicaTimeout: time.Second,
-	}, nil)
+	h := newTestHandler(t, withQuorum(3, 2, 2), withConfig(func(c *HandlerConfig) { c.SelfDC = "ap-south" }))
+	h.ring.SetDCReplication(map[string]int{"eu-west": 3})
 
 	req := httptest.NewRequest(http.MethodGet, "/keys/k?consistency="+consistencyLocalQuorum, nil)
 
@@ -217,12 +208,9 @@ func TestPutKey_LocalQuorumStillReplicatesToRemoteDC(t *testing.T) {
 	t.Cleanup(remote.Close)
 	local := okReplica(t)
 
-	r := ring.NewRing(10)
+	h := newTestHandler(t, withQuorum(6, 4, 4), withConfig(func(c *HandlerConfig) { c.SelfDC = "us-east" }))
+	r := h.ring
 	r.SetDCReplication(map[string]int{"us-east": 3, "eu-west": 3})
-	h := NewHandler(r, newTestMemberList(r), store.New(), HandlerConfig{
-		SelfID: "self", SelfDC: "us-east", ReplicationFactor: 6,
-		WriteQuorum: 4, ReadQuorum: 4, ReplicaTimeout: time.Second,
-	}, nil)
 	r.AddZonedNodeDC("self", "localhost:8080", "us-east", "rack1", 1.0)
 	r.AddZonedNodeDC("east-2", hostOf(local), "us-east", "rack2", 1.0)
 	r.AddZonedNodeDC("east-3", hostOf(local), "us-east", "rack3", 1.0)

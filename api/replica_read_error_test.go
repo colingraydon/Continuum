@@ -9,9 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 )
 
@@ -77,11 +75,7 @@ func newCorruptStoreHandler(t *testing.T) *Handler {
 
 	corruptTableDataBlock(t, dir)
 
-	r := ring.NewRing(10)
-	ml := newTestMemberList(r)
-	return NewHandler(r, ml, s, HandlerConfig{
-		SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second,
-	}, nil)
+	return newTestHandler(t, withStore(s))
 }
 
 // corruptTableDataBlock flips a byte inside the first data block of the single

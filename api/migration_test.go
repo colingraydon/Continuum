@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
@@ -19,20 +18,7 @@ import (
 // newMigrationTestNode creates a handler+server with configurable RF/WQ/RQ.
 func newMigrationTestNode(t *testing.T, selfID string, rf, wq, rq int) (*httptest.Server, *Handler) {
 	t.Helper()
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList(selfID, "", func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddNode(m.ID, m.Address)
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		}
-	})
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: selfID, ReplicationFactor: rf, WriteQuorum: wq, ReadQuorum: rq, ReplicaTimeout: time.Second}, nil)
-	srv := httptest.NewServer(newMux(h))
-	t.Cleanup(func() { srv.Close() })
-	return srv, h
+	return startTestNode(t, withSelf(selfID), withVnodes(50), withGossipAddr(""), withQuorum(rf, wq, rq))
 }
 
 // TestCleanupStaleKeys_EvictsNonOwned verifies that a key not in this node's
@@ -476,12 +462,9 @@ func TestBootstrap_PullError(t *testing.T) {
 	deadAddr := strings.TrimPrefix(deadSrv.URL, "http://")
 	deadSrv.Close()
 
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("joining", "localhost", nil)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "joining", ReplicationFactor: 2, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
-	r.AddNode("existing", deadAddr)
-	r.AddNode("joining", "127.0.0.1:0")
+	h := newTestHandler(t, withSelf("joining"), withQuorum(2, 1, 1), withoutRingWiring())
+	h.ring.AddNode("existing", deadAddr)
+	h.ring.AddNode("joining", "127.0.0.1:0")
 
 	shortBootstrapRetry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -720,10 +703,8 @@ func TestPullVnodeRange_FetchEntriesError(t *testing.T) {
 }
 
 func TestPushKeysToSuccessors_NonAliveMemberInRing(t *testing.T) {
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("node1", "localhost", nil)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "node1", ReplicationFactor: 2, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	h := newTestHandler(t, withSelf("node1"), withQuorum(2, 1, 1), withoutRingWiring())
+	r, ml, s := h.ring, h.memberList, h.store
 
 	r.AddNode("node1", "127.0.0.1:0")
 	r.AddNode("node2", "127.0.0.2:0")
@@ -742,10 +723,8 @@ func TestPushKeysToSuccessors_PushFails(t *testing.T) {
 	defer failSrv.Close()
 	failAddr := strings.TrimPrefix(failSrv.URL, "http://")
 
-	r := ring.NewRing(10)
-	ml := gossip.NewMemberList("node1", "localhost", nil)
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "node1", ReplicationFactor: 2, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	h := newTestHandler(t, withSelf("node1"), withQuorum(2, 1, 1), withoutRingWiring())
+	r, ml, s := h.ring, h.memberList, h.store
 
 	r.AddNode("node1", "127.0.0.1:0")
 	r.AddNode("node2", failAddr)

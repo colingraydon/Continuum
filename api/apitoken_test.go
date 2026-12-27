@@ -5,12 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/colingraydon/continuum/internal/apitoken"
-	"github.com/colingraydon/continuum/internal/gossip"
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 var testToken = strings.Repeat("t", apitoken.MinBytes)
@@ -18,18 +14,9 @@ var testToken = strings.Repeat("t", apitoken.MinBytes)
 // newTokenServer is an in-process node with RF=2, W=2 behind tokens.
 func newTokenServer(t *testing.T, id string, tokens apitoken.Tokens) *httptest.Server {
 	t.Helper()
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList(id, "", func(m *gossip.Member, status gossip.MemberStatus) {
-		if status == gossip.MemberAlive {
-			r.AddNode(m.ID, m.Address)
-		}
-	})
-	srv := httptest.NewServer(NewServer(r, ml, store.New(), HandlerConfig{
-		SelfID: id, ReplicationFactor: 2, WriteQuorum: 2, ReadQuorum: 1,
-		ReplicaTimeout: time.Second, APITokens: tokens,
-	}, nil))
-	t.Cleanup(srv.Close)
-	ml.Add(id, serverAddress(srv)) // self on its own ring, as main.go does
+	srv, h := startTestNode(t, withSelf(id), withVnodes(50), withGossipAddr(""), withQuorum(2, 2, 1),
+		withAliveOnlyWiring(), withConfig(func(c *HandlerConfig) { c.APITokens = tokens }))
+	h.memberList.Add(id, serverAddress(srv)) // self on its own ring, as main.go does
 	return srv
 }
 

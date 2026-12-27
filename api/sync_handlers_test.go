@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/colingraydon/continuum/internal/antientropy"
-	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
@@ -197,8 +196,7 @@ func TestSyncHandlersProviderMatchesScanFallback(t *testing.T) {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}
-	ml := gossip.NewMemberList("self", "localhost", nil)
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 2, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil)
+	h := newTestHandler(t, withRing(r), withStore(s), withQuorum(2, 1, 1), withoutRingWiring())
 
 	ranges := r.GetReplicaVnodeRanges("self", 2)
 	if len(ranges) == 0 {

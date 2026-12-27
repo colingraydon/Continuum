@@ -14,7 +14,6 @@ import (
 	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 func newNamedTestServer(t *testing.T, selfID string) *httptest.Server {
@@ -24,38 +23,16 @@ func newNamedTestServer(t *testing.T, selfID string) *httptest.Server {
 
 func newNamedTestServerQ(t *testing.T, selfID string, rf, wq, rq int) *httptest.Server {
 	t.Helper()
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList(selfID, "", func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddNode(m.ID, m.Address)
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		}
-	})
-	s := store.New()
-	srv := httptest.NewServer(NewServer(r, ml, s, HandlerConfig{SelfID: selfID, ReplicationFactor: rf, WriteQuorum: wq, ReadQuorum: rq, ReplicaTimeout: time.Second}, nil))
-	t.Cleanup(func() { srv.Close() })
+	srv, h := startTestNode(t, withSelf(selfID), withVnodes(50), withGossipAddr(""), withQuorum(rf, wq, rq))
 	// Put self on its own ring at its real address, as main.go does. POST
 	// /nodes refuses the node's own ID.
-	ml.Add(selfID, serverAddress(srv))
+	h.memberList.Add(selfID, serverAddress(srv))
 	return srv
 }
 
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList("self", "localhost", func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddNode(m.ID, m.Address)
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		}
-	})
-	s := store.New()
-	srv := httptest.NewServer(NewServer(r, ml, s, HandlerConfig{SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second}, nil))
-	t.Cleanup(func() { srv.Close() })
+	srv, _ := startTestNode(t, withVnodes(50))
 	return srv
 }
 
@@ -621,20 +598,8 @@ func TestE2EReadQuorumFailure(t *testing.T) {
 // RF=3, WQ=2, RQ=2 by default (realistic quorum settings for hint tests).
 func newHintTestNode(t *testing.T, selfID string, hs *hintstore.HintStore) (*httptest.Server, *Handler) {
 	t.Helper()
-	r := ring.NewRing(50)
-	ml := gossip.NewMemberList(selfID, "", func(m *gossip.Member, status gossip.MemberStatus) {
-		switch status {
-		case gossip.MemberAlive:
-			r.AddNode(m.ID, m.Address)
-		case gossip.MemberDead:
-			r.RemoveNode(m.ID)
-		}
-	})
-	s := store.New()
-	h := NewHandler(r, ml, s, HandlerConfig{SelfID: selfID, ReplicationFactor: 3, WriteQuorum: 2, ReadQuorum: 2, ReplicaTimeout: time.Second}, hs)
-	srv := httptest.NewServer(newMux(h))
-	ml.Add(selfID, serverAddress(srv)) // self on its own ring, as main.go does
-	t.Cleanup(func() { srv.Close() })
+	srv, h := startTestNode(t, withSelf(selfID), withVnodes(50), withGossipAddr(""), withQuorum(3, 2, 2), withHints(hs))
+	h.memberList.Add(selfID, serverAddress(srv)) // self on its own ring, as main.go does
 	return srv, h
 }
 

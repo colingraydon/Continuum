@@ -6,10 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/colingraydon/continuum/internal/gossip"
-	"github.com/colingraydon/continuum/internal/ring"
-	"github.com/colingraydon/continuum/internal/store"
 )
 
 // observedRequest is one HTTPRequest event.
@@ -44,18 +40,17 @@ func (o *recordingObserver) snapshot() ([]observedRequest, int) {
 }
 
 // newObservedServer is NewServer with obs and, optionally, a /metrics handler.
-func newObservedServer(obs Observer, metricsHandler http.Handler) http.Handler {
-	ml := gossip.NewMemberList("self", "localhost", nil)
-	return NewServer(ring.NewRing(50), ml, store.New(), HandlerConfig{
-		SelfID: "self", ReplicationFactor: 3, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second,
-		Observer: obs, MetricsHandler: metricsHandler,
-	}, nil)
+func newObservedServer(t *testing.T, obs Observer, metricsHandler http.Handler) http.Handler {
+	t.Helper()
+	return BuildMux(newTestHandler(t, withVnodes(50), withoutRingWiring(), withConfig(func(c *HandlerConfig) {
+		c.Observer, c.MetricsHandler = obs, metricsHandler
+	})))
 }
 
 func TestServer_ReportsRequestsToObserver(t *testing.T) {
 	// Arrange
 	obs := &recordingObserver{}
-	srv := newObservedServer(obs, nil)
+	srv := newObservedServer(t, obs, nil)
 
 	// Act: the request passes the real mux and the peer-cert wrapper, so
 	// this also checks that req.Pattern reaches the middleware.
@@ -71,11 +66,8 @@ func TestServer_ReportsRequestsToObserver(t *testing.T) {
 func TestServer_ReportsKeyLookups(t *testing.T) {
 	// Arrange: a ring with self, so a read reaches the replica-set lookup.
 	obs := &recordingObserver{}
-	r := ring.NewRing(10)
-	r.AddNode("self", "localhost:0")
-	h := NewHandler(r, newTestMemberList(r), store.New(), HandlerConfig{
-		SelfID: "self", ReplicationFactor: 1, WriteQuorum: 1, ReadQuorum: 1, ReplicaTimeout: time.Second, Observer: obs,
-	}, nil)
+	h := newTestHandler(t, withQuorum(1, 1, 1), withConfig(func(c *HandlerConfig) { c.Observer = obs }))
+	h.ring.AddNode("self", "localhost:0")
 
 	// Act
 	h.GetNode(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/keys/k", nil))
@@ -88,7 +80,7 @@ func TestServer_ReportsKeyLookups(t *testing.T) {
 
 func TestServer_NilObserverIsSafe(t *testing.T) {
 	w := httptest.NewRecorder()
-	newObservedServer(nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/nodes", nil))
+	newObservedServer(t, nil, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/nodes", nil))
 	if w.Code != http.StatusOK {
 		t.Errorf("GET /nodes with no observer: %d, want 200", w.Code)
 	}
@@ -107,7 +99,7 @@ func TestServer_MetricsRouteServesInjectedHandler(t *testing.T) {
 		{"none", nil, http.StatusNotFound},
 	} {
 		w := httptest.NewRecorder()
-		newObservedServer(nil, tc.handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		newObservedServer(t, nil, tc.handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		if w.Code != tc.want {
 			t.Errorf("%s: GET /metrics = %d, want %d", tc.name, w.Code, tc.want)
 		}
