@@ -734,3 +734,25 @@ func TestPushKeysToSuccessors_PushFails(t *testing.T) {
 
 	h.PushKeysToSuccessors() // push fails, must log and not panic
 }
+
+// A tombstone handed off on a graceful leave keeps its original GC clock,
+// like one sent by anti-entropy. Restamped with the heir's local time, it
+// would outlive the copies on the other replicas by however old it was.
+func TestPushKeysToSuccessors_KeepsTombstoneAge(t *testing.T) {
+	lc := newLeaveCluster(t, 1)
+	key, heir := lc.heirKey(t, 1)
+	old := time.Now().Add(-12 * time.Hour).Round(0)
+	if err := lc.leaving.store.DeleteWithAge(key, store.VectorClockVersion{Clocks: map[string]uint64{"a": 1}}, old); err != nil {
+		t.Fatal(err)
+	}
+
+	lc.leaving.PushKeysToSuccessors()
+
+	got, ok, err := lc.peers[heir].store.TombstoneAge(key)
+	if err != nil || !ok {
+		t.Fatalf("heir %s has no tombstone for %q: ok=%v err=%v", heir, key, ok, err)
+	}
+	if !got.Equal(old) {
+		t.Errorf("heir tombstone age = %v, want the original %v", got, old)
+	}
+}

@@ -52,9 +52,9 @@ The same state machine covers a second entry point: a node whose [downtime gate]
 
 ### Leave - Push-Based Migration
 
-On `SIGINT` or `SIGTERM`, before the HTTP server drains, the node calls `PushKeysToSuccessors`. It iterates all locally-held keys and finds each key's alive successor nodes on a copy of the ring with this node removed. These are the nodes that will own those keys after this node is gone: the replicas that already hold the key, plus the node that inherits this node's slot. At RF=1 that new owner is the only target, so the push is the only copy the key keeps. It then sends one batched `POST /sync/push` request per successor with all relevant entries.
+On `SIGINT` or `SIGTERM`, after the HTTP server drains, the node calls `PushKeysToSuccessors`. It iterates all locally-held keys and finds each key's alive successor nodes on a copy of the ring with this node removed. These are the nodes that will own those keys after this node is gone: the replicas that already hold the key, plus the node that inherits this node's slot. At RF=1 that new owner is the only target, so the push is the only copy the key keeps. It then sends one batched `POST /sync/push` request per successor with all relevant entries.
 
-The receiving nodes apply the entries through the standard vector clock merge path. After the push, gossip broadcasts this node as dead to the cluster, and successors update their rings.
+The receiving nodes apply the entries through the standard vector clock merge path. A tombstone carries its original write time (`tomb_at`), as it does in anti-entropy, so the new owner keeps the tombstone's GC window instead of starting a new one. After the push, gossip broadcasts this node as dead to the cluster, and successors update their rings.
 
 ## Design Decisions
 
