@@ -77,12 +77,12 @@ is in [`docs/operations.md`](docs/operations.md#ci-pipeline).
 PR.** Code and docs live and move together; a PR that changes what the system
 does without touching the docs will be sent back.
 
-Two surfaces, both mandatory when relevant:
+These surfaces are all mandatory when relevant:
 
 - **`README.md`** — update it when the change affects what the project *does* or
-  *claims*: capabilities, the headline behavior, benchmark numbers, or the
-  **"What's Next"** roadmap (move a shipped item out; add follow-ups you
-  deferred).
+  *claims*: capabilities, the headline behavior, or benchmark numbers. Keep it brief.
+- **`docs/roadmap.md`** — move a shipped item out of the plan, and add
+  follow-ups and known gaps you deferred.
 - **`docs/*.md`** (the architectural docs) — update the doc for the subsystem you
   touched (`ring.md`, `replication.md`, `gossip.md`, `persistence.md`, …). A new
   subsystem gets a **new doc**. Non-trivial features get a **design doc** under

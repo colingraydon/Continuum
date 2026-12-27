@@ -76,7 +76,10 @@ full handler stack (ring, member list, store) behind an `httptest.Server`.
 So multiple nodes talk real HTTP to each other inside one process. That covers
 quorum fan-out, replica reads, conflict surfacing, membership propagation, and
 ring convergence, with none of the process-management overhead. This is the
-cheapest place to test coordinator/replica interaction logic.
+cheapest place to test coordinator/replica interaction logic. Build test
+nodes with `newTestHandler` or `startTestNode` (`api/testhelpers_test.go`) and
+its options, such as `withSelf`, `withQuorum` and `withStore`, rather than a new
+`HandlerConfig` literal.
 
 ## Layer 4: process-based E2E (`tests/e2e`, build tag `e2e`)
 
@@ -132,10 +135,9 @@ Specification](tla-spec.md#trace-conformance).
 
 ## Benchmarks
 
-`benchmarks/` holds microbenchmarks for the hash ring and store
-(`make bench`). Results and methodology live in
-[Benchmarks](benchmarks.md). Broader coverage (anti-entropy, gossip,
-end-to-end latency) is on the roadmap.
+`benchmarks/` holds microbenchmarks for the hash ring, store, replication,
+anti-entropy, gossip and metrics (`make bench`). Results and methodology live
+in [Benchmarks](benchmarks.md).
 
 ## Build tags and why
 
