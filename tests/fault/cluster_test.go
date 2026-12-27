@@ -118,6 +118,7 @@ type node struct {
 	gossipPort string // real UDP listener
 	httpProxy  *tcpProxy
 	udpProxy   *udpProxy
+	extraEnv   []string // appended to the process env on every start
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -154,18 +155,7 @@ func newCluster(t *testing.T, cfg clusterConfig) *cluster {
 	// binds cannot land on a port promised to a node.
 	ports := harness.New(t)
 	for i := 0; i < cfg.nodes; i++ {
-		bindPort := ports.TCP()
-		gossipPort := ports.UDP()
-		n := &node{
-			id:         fmt.Sprintf("node%d", i+1),
-			dc:         cfg.dcOf(i),
-			dataDir:    t.TempDir(),
-			bindPort:   bindPort,
-			gossipPort: gossipPort,
-			httpProxy:  newTCPProxy(t, "127.0.0.1:"+bindPort),
-			udpProxy:   newUDPProxy(t, "127.0.0.1:"+gossipPort),
-		}
-		c.nodes = append(c.nodes, n)
+		c.nodes = append(c.nodes, c.newNode(ports, i))
 	}
 	ports.Release()
 	t.Cleanup(func() {
@@ -182,6 +172,35 @@ func newCluster(t *testing.T, cfg clusterConfig) *cluster {
 	c.mesh()
 	c.waitFullRing(30 * time.Second)
 	return c
+}
+
+// newNode builds the node at index i, with ports from ports and its fault
+// proxies, without starting it.
+func (c *cluster) newNode(ports *harness.Reserver, i int) *node {
+	bindPort := ports.TCP()
+	gossipPort := ports.UDP()
+	return &node{
+		id:         fmt.Sprintf("node%d", i+1),
+		dc:         c.cfg.dcOf(i),
+		dataDir:    c.t.TempDir(),
+		bindPort:   bindPort,
+		gossipPort: gossipPort,
+		httpProxy:  newTCPProxy(c.t, "127.0.0.1:"+bindPort),
+		udpProxy:   newUDPProxy(c.t, "127.0.0.1:"+gossipPort),
+	}
+}
+
+// addNode builds one more node with the next index and appends it to the
+// cluster without starting it or meshing it, so a test can start it with
+// extraEnv (SEED_NODES, say) and watch it join on its own.
+func (c *cluster) addNode(extraEnv ...string) *node {
+	c.t.Helper()
+	ports := harness.New(c.t)
+	n := c.newNode(ports, len(c.nodes))
+	ports.Release()
+	n.extraEnv = extraEnv
+	c.nodes = append(c.nodes, n)
+	return n
 }
 
 func (c *cluster) start(n *node) {
@@ -219,6 +238,7 @@ func (c *cluster) start(n *node) {
 	if len(c.cfg.dcReplication) > 0 {
 		env = append(env, "REPLICATION_FACTOR_BY_DC="+c.cfg.dcReplicationEnv())
 	}
+	env = append(env, n.extraEnv...)
 	cmd := exec.Command(binaryPath)
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
