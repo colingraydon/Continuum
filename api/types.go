@@ -32,6 +32,12 @@ type NodeResponse struct {
 	Siblings []SiblingResponse `json:"siblings,omitempty"`
 	Clocks   map[string]uint64 `json:"clocks,omitempty"`
 	Deleted  bool              `json:"deleted,omitempty"`
+	// GossipAddress and Self are set only by GET /nodes: the UDP address the
+	// node receives gossip on, when known, and whether the entry is the node
+	// serving the request. A seed joiner reads both to find its seed's gossip
+	// address.
+	GossipAddress string `json:"gossip_address,omitempty"`
+	Self          bool   `json:"self,omitempty"`
 }
 
 type PutKeyRequest struct {

@@ -85,9 +85,11 @@ When data migration completes, the node sets `Bootstrapping=false`. This propaga
 
 ### Seed Nodes
 
-`SEED_NODES` is a comma-separated list of existing node addresses. On startup, the joining node pushes its member list to each seed with the `WantReply` flag set. A seed that receives a `WantReply` message pushes its own member list straight back to the sender. Within a few rounds, the joining node's membership has propagated to the full cluster, and the existing cluster's membership has propagated back to the new node.
+`SEED_NODES` is a comma-separated list of existing node HTTP addresses. On startup, the joining node pushes its member list to each seed with the `WantReply` flag set. A seed that receives a `WantReply` message pushes its own member list straight back to the sender. Within a few rounds, the joining node's membership has propagated to the full cluster, and the existing cluster's membership has propagated back to the new node.
 
 The reply matters most on rejoin. A brand-new node is unknown to its seeds, so they naturally start gossiping to it. A node that crashed and stayed down long enough to be marked `dead` is different. It is excluded from every peer's alive set (`selectPeers` reads `GetAlive`), so no peer would gossip to it. It would never receive the cluster view, nor the stale entry it needs to refute. The bootstrap reply closes that gap, because the seed answers even a node it holds `dead`. The reply carries `WantReply=false`, so it never triggers a reply of its own. A bootstrap is one exchange per seed: the request and its reply, each split into as many datagrams as the member list needs.
+
+To find where to send the bootstrap datagram, the joiner asks each seed over HTTP for its gossip address. It reads the `gossip_address` of the entry that the seed's `GET /nodes` marks `self`, which is the seed's `GOSSIP_ADVERTISE_ADDR`. So a seed can use a different `GOSSIP_PORT` from the joiner, as in a local multi-process cluster or behind port mapping. The first datagram goes out before the joiner's HTTP client is ready, and a lookup can fail (the seed is down, or runs an older version). In those cases the joiner sends to the seed's host on its own `GOSSIP_PORT`, which works when every node shares one gossip port. The joiner resends every second until it hears from a peer, and it looks each seed up again on every resend.
 
 ### Incarnation Numbers
 

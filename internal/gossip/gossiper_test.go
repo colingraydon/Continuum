@@ -3,6 +3,7 @@ package gossip
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"testing"
@@ -495,6 +496,41 @@ func TestBootstrap_SendsToSeeds(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("timeout: no bootstrap message received")
+	}
+}
+
+// TestBootstrap_SeedResolver covers #183: a seed may receive gossip on a
+// different port from the joiner's own, so Bootstrap must send to the address
+// the resolver reports, and fall back to the joiner's port only when the
+// lookup fails.
+func TestBootstrap_SeedResolver(t *testing.T) {
+	receiver := newTestTransport(t)
+	receiver.Start()
+	receiverPort := fmt.Sprintf("%d", receiver.conn.LocalAddr().(*net.UDPAddr).Port)
+	receiverAddr := "127.0.0.1:" + receiverPort
+	cases := []struct {
+		name     string
+		ownPort  string
+		resolver SeedResolver
+	}{
+		{"resolved address on another port", "1", func(string) (string, error) { return receiverAddr, nil }},
+		{"lookup fails, falls back to own port", receiverPort, func(string) (string, error) { return "", errors.New("unreachable") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := newTestTransport(t)
+			g := NewGossiper("self", tc.ownPort, newTestMemberList(), sender)
+			g.SetSeedResolver(tc.resolver)
+			g.Bootstrap([]string{"127.0.0.1:9999"})
+			select {
+			case msg := <-receiver.Incoming():
+				if msg.From != "self" || !msg.WantReply {
+					t.Errorf("got from=%s wantReply=%v, want a bootstrap from self", msg.From, msg.WantReply)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timeout: the seed's gossip address got no bootstrap datagram")
+			}
+		})
 	}
 }
 

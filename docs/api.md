@@ -160,6 +160,13 @@ The removal is local and lasts only until newer gossip about the node arrives. U
 GET /nodes
 ```
 Returns all known members with their current gossip status.
+```json
+[
+  {"id": "node1", "address": "10.0.0.1:8080", "status": "alive", "gossip_address": "10.0.0.1:8081", "self": true},
+  {"id": "node2", "address": "10.0.0.2:8080", "status": "alive", "gossip_address": "10.0.0.2:8081"}
+]
+```
+`gossip_address` is the UDP address the node receives gossip on, when it is known. `self` is `true` on the entry for the node serving the request. A node joining through `SEED_NODES` reads both to find its seed's gossip address.
 
 **Get replication nodes for a key**
 ```
