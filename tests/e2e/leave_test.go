@@ -143,7 +143,7 @@ func strictStep(n *testNode, key, value string) string {
 // report "leaving" on its own GET /health, and no client request may fail
 // (#191).
 func TestProcessGracefulLeaveStrictQuorum(t *testing.T) {
-	env := []string{"REPLICATION_FACTOR=3", "WRITE_QUORUM=3", "READ_QUORUM=3", "REPLICA_TIMEOUT_MS=1000"}
+	env := []string{"REPLICATION_FACTOR=3", "WRITE_QUORUM=3", "READ_QUORUM=3", "REPLICA_TIMEOUT_MS=1000", "LEAVE_NOTICE_WAIT_MS=2000"}
 	n1, n2, n3 := startNode(t, env...), startNode(t, env...), startNode(t, env...)
 	meshGossip(t, n1, n2, n3)
 	for i := 0; i < 500; i++ {

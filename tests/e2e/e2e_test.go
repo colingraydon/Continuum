@@ -91,6 +91,11 @@ func startNodeWith(t *testing.T, pki *harness.PKI, extraEnv ...string) *testNode
 		"WRITE_QUORUM=1",
 		"READ_QUORUM=1",
 		"REPLICA_TIMEOUT_MS=2000",
+		// Every test stops its nodes with SIGTERM, and a graceful leave
+		// waits this long twice. Keep it short so the suite fits its
+		// timeout; TestProcessGracefulLeaveStrictQuorum sets the default
+		// back.
+		"LEAVE_NOTICE_WAIT_MS=100",
 	)
 	scheme, client := "http", (*http.Client)(nil)
 	if pki != nil {
