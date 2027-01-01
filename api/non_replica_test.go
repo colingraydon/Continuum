@@ -187,7 +187,9 @@ func TestNextClockCounter_MonotonicAboveFloorAndWallTime(t *testing.T) {
 // outside the replica set must not keep a copy. Deletes go to replicas only,
 // so such a copy outlives the tombstone's GC and comes back in a scan.
 func TestNonReplicaCoordinator_KeepsNoLocalCopy(t *testing.T) {
-	c := newNonReplicaCluster(t, 2, 2)
+	// W=3 so the put returns only after every replica applied it. With W=2
+	// the third sub-write could land after the evictions below.
+	c := newNonReplicaCluster(t, 3, 2)
 	if code := c.put(t, "v1"); code != http.StatusNoContent {
 		t.Fatalf("put: %d", code)
 	}
