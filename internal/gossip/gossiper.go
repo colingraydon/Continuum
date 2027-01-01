@@ -134,17 +134,32 @@ func (g *Gossiper) handleMessage(msg *GossipMessage) {
 }
 
 // validMembers drops the entries a datagram must not carry: a JSON null,
-// which decodes to a nil pointer that Merge would dereference, and a member
-// with no ID, which would join the ring under the empty ID. Gossip is
-// unauthenticated, so the datagram holds whatever its sender wrote.
+// which decodes to a nil pointer that Merge would dereference, a member with
+// no ID, which would join the ring under the empty ID, and a member whose
+// status is not one gossip carries (see wireStatus). Without a gossip key the
+// datagram holds whatever its sender wrote.
 func validMembers(members []*Member) []*Member {
 	out := members[:0]
 	for _, m := range members {
-		if m != nil && m.ID != "" {
+		if m != nil && m.ID != "" && wireStatus(m.Status) {
 			out = append(out, m)
 		}
 	}
 	return out
+}
+
+// wireStatus reports whether s is a status a member entry may carry on the
+// wire: alive, suspect, dead or leaving. MemberBootstrapped is a local
+// callback signal and is never stored, so an entry claiming it would fire
+// stale-key cleanup and then sit in the list with a status the stale checker
+// never ages out. Any other value is not a status at all.
+func wireStatus(s MemberStatus) bool {
+	switch s {
+	case MemberAlive, MemberSuspect, MemberDead, MemberLeaving:
+		return true
+	default:
+		return false
+	}
 }
 
 // replyTo answers a WantReply message (a bootstrap) by pushing our full member
