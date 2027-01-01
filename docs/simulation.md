@@ -135,6 +135,16 @@ lost member back on the ring and hide the failure. The scenario guards issue
 so the deterministic reproduction lives in `internal/gossip`, and this run
 checks the fix in the full node wiring.
 
+### A long partition with no re-mesh
+
+`TestSimLongPartitionHealsWithoutRemesh` in `partition_heal_test.go` splits
+four nodes 2|2 and waits until each side holds the other side dead. Then it
+heals the network and does nothing else: no `mesh()`, which is `POST /nodes`.
+Every node must see every node alive again, and every ring must match its
+member list. The scenario guards issue #227. Before each gossip round also
+probed one suspect or dead member, neither side ever gossiped to the other
+again, and the run failed every time.
+
 ## Trace conformance
 
 One scenario in this harness exists to serve the TLA+ specification rather than

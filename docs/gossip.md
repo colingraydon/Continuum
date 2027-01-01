@@ -67,7 +67,7 @@ The `MemberList` is also the source of the health filter installed on the ring. 
 
 > **Failure Mode: Network Partition**
 >
-> If a network partition isolates a subset of nodes, both sides will eventually mark the other side's nodes as dead and remove them from their rings. Each partition continues serving traffic for the keys it can reach quorum on. When the partition heals, gossip reconverges within O(log n) rounds and the rings are repopulated. Keys that diverged during the partition will be reconciled by anti-entropy and read repair.
+> If a network partition isolates a subset of nodes, both sides will eventually mark the other side's nodes as dead and remove them from their rings. Each partition continues serving traffic for the keys it can reach quorum on. When the partition heals, the rings are repopulated without a restart or a `POST /nodes`. Normal rounds gossip only to alive and leaving peers, so the heal depends on [probes](#probing-suspect-and-dead-members): each round also sends to one suspect or dead member, and the first probe that crosses the healed link brings both sides back within a round or two. Keys that diverged during the partition will be reconciled by anti-entropy and read repair.
 
 > **Failure Mode: Split Brain**
 >
@@ -75,11 +75,21 @@ The `MemberList` is also the source of the health filter installed on the ring. 
 
 ### Three Gossip Loops
 
-The gossip loop runs at a 1-second interval. Each node increments its own heartbeat, selects up to 3 random alive peers, and pushes its full member list to each. A membership change propagates to the full cluster in O(log n) gossip rounds, where n is the cluster size. With fanout=3 and a 10-node cluster, any update reaches all nodes within 3-4 rounds (3-4 seconds).
+The gossip loop runs at a 1-second interval. Each node increments its own heartbeat, selects up to 3 random alive or leaving peers, and pushes its full member list to each. It also probes one suspect or dead member, if it knows one (see [below](#probing-suspect-and-dead-members)). A membership change propagates to the full cluster in O(log n) gossip rounds, where n is the cluster size. With fanout=3 and a 10-node cluster, any update reaches all nodes within 3-4 rounds (3-4 seconds).
 
 The receive loop handles incoming gossip messages. For each member in the incoming list, it accepts the update only if its `(incarnation, heartbeat)` supersedes what is known locally. Incarnation dominates, and heartbeat breaks ties within the same incarnation. This prevents stale gossip from reverting newer state, while still letting a crash-restarted node reclaim its identity (see [Incarnation Numbers](#incarnation-numbers)).
 
 The stale loop runs at a 1-second interval. It checks the `UpdatedAt` timestamp of every non-self member. Members not heard from in 5 seconds transition alive → suspect → dead. The loop decides from a snapshot of the list, so before each step it checks the member again under the list's lock. If a merge changed the member after the snapshot (a new heartbeat, incarnation or status), the step does not apply. Without that check, a node that had just heartbeated could still be marked suspect or dead, taken off the ring and sent hints until its next gossip round.
+
+### Probing suspect and dead members
+
+Each round, after the normal fanout, a node picks one random member it holds `suspect` or `dead` and sends it the same member list with `WantReply` set. This is the gossip-to-the-dead of SWIM and Serf. Without it, a partition that lasts past the suspect timeout never heals ([#227](https://github.com/colingraydon/Continuum/issues/227)). Each side holds the other side suspect and then dead, normal rounds leave those members out, and neither side sends the other a datagram again.
+
+One probe is enough to end the split. The receiver merges the prober's entry, whose heartbeat outranks the dead entry it holds, so it marks the prober alive and gossips to it from then on. The receiver also sees the stale suspect or dead claim about itself and refutes it with a new incarnation. Because of `WantReply`, the receiver sends its own list straight back, so the prober gets the fresh entry in the same exchange. Gossip then spreads both entries to the rest of each side.
+
+A node probes a member only within 24 hours of the last time it took a new version of that member's entry. After that the member is not probed again. 24 hours is the tombstone GC window. A node that comes back after it has its data discarded by the downtime gate and rejoins through its seeds anyway, and a node that is gone for good does not cost a datagram a round forever. A probe is one datagram a round at most, whatever the number of suspect or dead members, and a healthy cluster sends none.
+
+A node that left gracefully is dead, and it is probed like any other dead member. This is harmless. Once the node has exited, the datagram goes nowhere. While it is still shutting down, it has stopped refuting, so it keeps its own dead entry, and its reply carries that entry back. A node that an operator marked dead with `DELETE /nodes/{id}` while it still runs comes back, but that was already true: its own gossip outranks the local verdict.
 
 ### Bootstrapping State
 
@@ -95,7 +105,7 @@ When data migration completes, the node sets `Bootstrapping=false`. This propaga
 
 `SEED_NODES` is a comma-separated list of existing node HTTP addresses. On startup, the joining node pushes its member list to each seed with the `WantReply` flag set. A seed that receives a `WantReply` message pushes its own member list straight back to the sender. Within a few rounds, the joining node's membership has propagated to the full cluster, and the existing cluster's membership has propagated back to the new node.
 
-The reply matters most on rejoin. A brand-new node is unknown to its seeds, so they naturally start gossiping to it. A node that crashed and stayed down long enough to be marked `dead` is different. It is excluded from every peer's alive set (`selectPeers` reads `GetAlive`), so no peer would gossip to it. It would never receive the cluster view, nor the stale entry it needs to refute. The bootstrap reply closes that gap, because the seed answers even a node it holds `dead`. The reply carries `WantReply=false`, so it never triggers a reply of its own. A bootstrap is one exchange per seed: the request and its reply, each split into as many datagrams as the member list needs.
+The reply matters most on rejoin. A brand-new node is unknown to its seeds, so they naturally start gossiping to it. A node that crashed and stayed down long enough to be marked `dead` is different. Normal rounds leave it out (`selectPeers` reads `GetReachable`, which lists only alive and leaving members). Probes reach it within the probe window, but one random dead member a round can take a while in a large cluster, and a node that was down longer than the window is not probed at all. The bootstrap reply closes that gap, because the seed answers even a node it holds `dead`. The reply carries `WantReply=false`, so it never triggers a reply of its own. A bootstrap is one exchange per seed: the request and its reply, each split into as many datagrams as the member list needs.
 
 To find where to send the bootstrap datagram, the joiner asks each seed over HTTP for its gossip address. It reads the `gossip_address` of the entry that the seed's `GET /nodes` marks `self`, which is the seed's `GOSSIP_ADVERTISE_ADDR`. So a seed can use a different `GOSSIP_PORT` from the joiner, as in a local multi-process cluster or behind port mapping. The first datagram goes out before the joiner's HTTP client is ready, and a lookup can fail (the seed is down, or runs an older version). In those cases the joiner sends to the seed's host on its own `GOSSIP_PORT`, which works when every node shares one gossip port. The joiner resends every second until it hears from a peer, and it looks each seed up again on every resend.
 
