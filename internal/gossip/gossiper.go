@@ -202,22 +202,25 @@ func (g *Gossiper) checkStale() {
 		if m.ID == g.selfID {
 			continue
 		}
-		if m.Status == MemberDead {
+		if m.Status == MemberDead || time.Since(m.UpdatedAt) <= g.stale {
 			continue
 		}
-		if time.Since(m.UpdatedAt) > g.stale {
-			switch m.Status {
-			case MemberAlive:
-				g.memberList.MarkSuspect(m.ID)
-			case MemberSuspect:
-				g.memberList.MarkDead(m.ID)
-			}
+		switch m.Status {
+		case MemberAlive:
+			g.memberList.MarkSuspect(m.ID)
+		case MemberSuspect:
+			g.memberList.MarkDead(m.ID)
+		case MemberLeaving:
+			g.memberList.MarkLeavingDead(m.ID)
 		}
 	}
 }
 
+// selectPeers picks up to fanout alive or leaving peers. Leaving peers stay
+// in: they keep gossiping until their dead notice and must keep hearing the
+// cluster meanwhile.
 func (g *Gossiper) selectPeers() []*Member {
-	alive := g.memberList.GetAlive()
+	alive := g.memberList.GetReachable()
 	peers := make([]*Member, 0)
 	for _, m := range alive {
 		if m.ID != g.selfID {
@@ -236,15 +239,31 @@ func (g *Gossiper) selectPeers() []*Member {
 	return peers
 }
 
-// NotifyDead marks self as dead in the member list and broadcasts the updated
-// state to all currently alive peers. Called during graceful shutdown so peers
-// stop routing traffic to this node immediately rather than waiting for the
-// stale threshold. See MemberList.Leave for why the notice supersedes the
-// entry peers already hold.
-func (g *Gossiper) NotifyDead() {
-	g.memberList.Leave()
+// NotifyLeaving marks self leaving and broadcasts the new state to every
+// alive or leaving peer at once, instead of waiting for the next rounds.
+// Called at the start of a graceful shutdown, so coordinators route writes
+// around this node before it stops taking them. See MemberList.BeginLeave.
+// It returns the number of peers the notice was sent to.
+func (g *Gossiper) NotifyLeaving() int {
+	g.memberList.BeginLeave()
+	return g.broadcast("shutdown: leaving notice to peer failed")
+}
 
-	peers := g.memberList.GetAlive()
+// NotifyDead marks self as dead in the member list and broadcasts the updated
+// state to all currently alive or leaving peers. Called during graceful
+// shutdown so peers stop routing traffic to this node immediately rather than
+// waiting for the stale threshold. See MemberList.Leave for why the notice
+// supersedes the entry peers already hold.
+// It returns the number of peers the notice was sent to.
+func (g *Gossiper) NotifyDead() int {
+	g.memberList.Leave()
+	return g.broadcast("shutdown: notify peer failed")
+}
+
+// broadcast sends this node's member list to every alive or leaving peer and
+// returns how many peers it sent to.
+func (g *Gossiper) broadcast(failMsg string) int {
+	peers := g.memberList.GetReachable()
 	members := g.memberList.GetAll()
 	msg := &GossipMessage{
 		Type:    MessagePushPull,
@@ -252,11 +271,17 @@ func (g *Gossiper) NotifyDead() {
 		Members: members,
 	}
 
+	sent := 0
 	for _, peer := range peers {
+		if peer.ID == g.selfID {
+			continue
+		}
+		sent++
 		if err := g.transport.Send(g.peerGossipAddr(peer), msg); err != nil {
-			slog.Warn("shutdown: notify peer failed", "peer", peer.ID, "err", err)
+			slog.Warn(failMsg, "peer", peer.ID, "err", err)
 		}
 	}
+	return sent
 }
 
 // SetSeedResolver installs the lookup Bootstrap uses to find each seed's
