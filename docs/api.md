@@ -272,7 +272,7 @@ Content-Type: application/json
 
 {"keys": ["user:123", "user:456"]}
 ```
-Returns the full sibling sets for the requested keys, including vector clocks and tombstone state. A key whose only sibling is a tombstone also carries `tomb_at`, the tombstone's original write time in Unix nanoseconds, so the receiver keeps its GC window.
+Returns the full sibling sets for the requested keys, including vector clocks and tombstone state. A key whose only sibling is a tombstone also carries `tomb_at`, the tombstone's original write time in Unix nanoseconds, so the receiver keeps its GC window. A requested key the node does not hold is left out. If the local store fails to read any requested key, the whole request returns **500**, so a caller never mistakes an unreadable key for an absent one.
 
 **Push entries to a replica**
 ```

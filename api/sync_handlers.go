@@ -203,8 +203,12 @@ func (h *Handler) GetSyncKeys(w http.ResponseWriter, req *http.Request) {
 	for _, key := range body.Keys {
 		entry, ok, err := h.store.Get(key)
 		if err != nil {
+			// Fail the whole batch: a key left out would look deleted or
+			// absent, and a joiner would mark its range pulled while the
+			// source evicts the key it never sent.
 			slog.Error("sync: keys read failed", "key", key, "err", err)
-			continue
+			http.Error(w, errLocalRead, http.StatusInternalServerError)
+			return
 		}
 		if !ok {
 			continue

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -29,10 +28,11 @@ func TestReplicaRead_StoreError(t *testing.T) {
 	}
 }
 
-// TestGetSyncKeys_StoreErrorSkipsKey checks that a key the local store cannot
-// read is left out of the /sync/keys response and logged with its key, rather
-// than failing the whole batch.
-func TestGetSyncKeys_StoreErrorSkipsKey(t *testing.T) {
+// TestGetSyncKeys_StoreErrorReturns500 checks that a key the local store
+// cannot read fails the /sync/keys request with 500 and a log line naming the
+// key. Leaving the key out would let a joiner's pull treat the range as
+// complete, and the source would then evict the key it never sent (#206).
+func TestGetSyncKeys_StoreErrorReturns500(t *testing.T) {
 	h := newCorruptStoreHandler(t)
 	var logs strings.Builder
 	prev := slog.Default()
@@ -43,12 +43,8 @@ func TestGetSyncKeys_StoreErrorSkipsKey(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.GetSyncKeys(w, req)
 
-	var resp SyncKeysResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %q, err %v; want 200 with JSON", w.Code, w.Body.String(), err)
-	}
-	if _, ok := resp.Entries["k"]; ok {
-		t.Errorf("unreadable key returned: %v", resp.Entries)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, body %q; want 500", w.Code, w.Body.String())
 	}
 	if !strings.Contains(logs.String(), `msg="sync: keys read failed" key=k`) {
 		t.Errorf("log = %q, want the read failure with key=k", logs.String())
