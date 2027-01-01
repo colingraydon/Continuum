@@ -318,9 +318,22 @@ func (c *cluster) ringIDs(n *node) map[string]bool {
 // up; a fresh POST /nodes resets the stored entry.
 func (c *cluster) waitFullRing(timeout time.Duration) {
 	c.t.Helper()
+	c.waitRing(timeout, true)
+}
+
+// waitFullRingNoRemesh is waitFullRing without the re-registration: it only
+// watches. A test that asks whether gossip repairs membership on its own
+// uses it, since a POST /nodes would do the repair for it.
+func (c *cluster) waitFullRingNoRemesh(timeout time.Duration) {
+	c.t.Helper()
+	c.waitRing(timeout, false)
+}
+
+func (c *cluster) waitRing(timeout time.Duration, remesh bool) {
+	c.t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
-		if c.fullRingOnce() {
+		if c.fullRingOnce(remesh) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -335,23 +348,30 @@ func (c *cluster) waitFullRing(timeout time.Duration) {
 	}
 }
 
-func (c *cluster) fullRingOnce() bool {
+// fullRingOnce reports whether every running node's ring holds every
+// running node. With remesh it registers each missing member as it goes.
+func (c *cluster) fullRingOnce(remesh bool) bool {
 	ok := true
-	for _, a := range c.nodes {
-		if !a.isRunning() {
+	for _, a := range c.alive() {
+		if !c.ringHoldsAll(a, remesh) {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// ringHoldsAll reports whether a's ring holds every running node. With
+// remesh it registers each missing one with a.
+func (c *cluster) ringHoldsAll(a *node, remesh bool) bool {
+	ok := true
+	ids := c.ringIDs(a)
+	for _, b := range c.alive() {
+		if ids[b.id] {
 			continue
 		}
-		ids := c.ringIDs(a)
-		for _, b := range c.nodes {
-			if !b.isRunning() {
-				continue
-			}
-			if !ids[b.id] {
-				ok = false
-				if a != b {
-					c.register(a, b)
-				}
-			}
+		ok = false
+		if remesh && a != b {
+			c.register(a, b)
 		}
 	}
 	return ok

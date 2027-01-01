@@ -13,6 +13,14 @@ const (
 	fanout         = 3
 	gossipInterval = 1 * time.Second
 	staleThreshold = 5 * time.Second
+	// deadProbeWindow is how long after it last took a new version of a
+	// suspect or dead member's entry a node keeps probing that member (see
+	// probeTarget). It matches the 24h tombstone GC window: a node that
+	// comes back after that has its data discarded by the downtime gate
+	// and rejoins through its seeds anyway, so probing it further buys
+	// nothing, and a node that is gone for good stops costing a datagram a
+	// round.
+	deadProbeWindow = 24 * time.Hour
 )
 
 type Gossiper struct {
@@ -24,6 +32,9 @@ type Gossiper struct {
 	stale      time.Duration
 	// seedResolver looks up a seed's gossip address; see SetSeedResolver.
 	seedResolver SeedResolver
+	// probeWindow bounds which suspect and dead members a round probes;
+	// see probeTarget. deadProbeWindow unless a test shortens it.
+	probeWindow time.Duration
 }
 
 // SeedResolver maps a SEED_NODES entry, which is an HTTP address, to the UDP
@@ -32,12 +43,13 @@ type SeedResolver func(seed string) (gossipAddr string, err error)
 
 func NewGossiper(selfID, gossipPort string, ml *MemberList, t Conn) *Gossiper {
 	return &Gossiper{
-		memberList: ml,
-		transport:  t,
-		selfID:     selfID,
-		gossipPort: gossipPort,
-		interval:   gossipInterval,
-		stale:      staleThreshold,
+		memberList:  ml,
+		transport:   t,
+		selfID:      selfID,
+		gossipPort:  gossipPort,
+		interval:    gossipInterval,
+		stale:       staleThreshold,
+		probeWindow: deadProbeWindow,
 	}
 }
 
@@ -82,7 +94,8 @@ func (g *Gossiper) gossipRound() {
 	g.memberList.IncrementHeartbeat()
 
 	peers := g.selectPeers()
-	if len(peers) == 0 {
+	probe := g.probeTarget()
+	if len(peers) == 0 && probe == nil {
 		return
 	}
 
@@ -97,6 +110,55 @@ func (g *Gossiper) gossipRound() {
 		if err := g.transport.Send(g.peerGossipAddr(peer), msg); err != nil {
 			slog.Warn("gossip: send to peer failed", "peer", peer.ID, "err", err)
 		}
+	}
+	if probe != nil {
+		g.sendProbe(probe, members)
+	}
+}
+
+// probeTarget picks one random suspect or dead member to probe this round,
+// or nil when there is none. Without probes a partition that outlasts the
+// suspect timeout never heals (issue #227): each side holds the other
+// suspect and then dead, selectPeers leaves those members out, and neither
+// side sends the other a datagram again. One probe a round is enough to
+// break that: the receiver merges our fresh entry and starts gossiping to
+// us, and the reply brings its fresh entry back. This is the
+// gossip-to-the-dead of SWIM and Serf.
+//
+// A member is probed only within probeWindow of the last time this node
+// took a new version of its entry, so a node that is gone for good is not
+// probed forever. A node that left gracefully is probed like any other
+// dead member, and that is harmless: once it has exited the datagram goes
+// nowhere, and while it is still shutting down it has stopped refuting
+// (MemberList.Leave), so it keeps its own dead entry and cannot come back.
+func (g *Gossiper) probeTarget() *Member {
+	var candidates []*Member
+	for _, m := range g.memberList.GetAll() {
+		if m.ID == g.selfID || (m.Status != MemberSuspect && m.Status != MemberDead) {
+			continue
+		}
+		if time.Since(m.UpdatedAt) <= g.probeWindow {
+			candidates = append(candidates, m)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	return candidates[rand.Intn(len(candidates))]
+}
+
+// sendProbe pushes our member list to m with WantReply set, so a live m
+// answers with its own list right away instead of waiting until it picks
+// us in a later round.
+func (g *Gossiper) sendProbe(m *Member, members []*Member) {
+	msg := &GossipMessage{
+		Type:      MessagePushPull,
+		From:      g.selfID,
+		WantReply: true,
+		Members:   members,
+	}
+	if err := g.transport.Send(g.peerGossipAddr(m), msg); err != nil {
+		slog.Debug("gossip: probe to unreachable member failed", "peer", m.ID, "status", m.Status, "err", err)
 	}
 }
 

@@ -33,11 +33,11 @@ import (
 // POST /nodes re-adds members to the ring and would hide a lost one.
 //
 // The verdicts come from the test rather than from cutting the link, and
-// one peer stays steady. A peer stops gossiping to a member it holds suspect
-// or dead, so if every peer kept the node suspect, the node would hear
-// nobody, suspect them all in turn and stop gossiping too. Neither side
-// would then talk to the other again, which is a separate liveness question
-// from the one this test asks. The steady peer keeps the node hearing the
+// one peer stays steady. Normal rounds skip a member held suspect or dead,
+// so if every peer kept the node suspect, the node would hear only their
+// probes, one a round at most, and could suspect them all in turn. Whether
+// that heals is TestSimLongPartitionHealsWithoutRemesh's question (issue
+// #227), not this test's. The steady peer keeps the node hearing the
 // flapping peers' heartbeats second hand.
 func TestSimFlappingNode_RingsMatchMemberLists(t *testing.T) {
 	for _, seed := range seeds(t, 211) {
