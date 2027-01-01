@@ -220,3 +220,17 @@ func TestBackupAfterCloseRefuses(t *testing.T) {
 		t.Fatalf("Backup after close = %v, want errStoreClosed", err)
 	}
 }
+
+// TestKeyHashesAfterCloseTables: with the table set released, a scan would
+// miss every table-resident key, so it must fail instead of returning a
+// partial map that an anti-entropy rebuild would treat as complete.
+func TestKeyHashesAfterCloseTables(t *testing.T) {
+	s, _, _ := newFlushStore(t, 0)
+	putFlushed(t, s, "a", 1)
+	if err := s.CloseTables(); err != nil {
+		t.Fatalf("CloseTables: %v", err)
+	}
+	if _, err := s.KeyHashes(); !errors.Is(err, errStoreClosed) {
+		t.Fatalf("KeyHashes after close = %v, want errStoreClosed", err)
+	}
+}

@@ -785,8 +785,15 @@ func (s *Store) SetTombstoneAge(key string, t time.Time) {
 // across all generations. Used by the anti-entropy manager to populate Merkle
 // trees on startup and by the sync endpoints to compute bucket hashes
 // on-the-fly. Scans every table, so cost is proportional to total data.
+// Fails after CloseTables, when the table-resident keys can no longer be read.
 func (s *Store) KeyHashes() (map[string]uint32, error) {
 	s.mu.RLock()
+	if s.closed {
+		// The table set is released, so a scan would miss every key that
+		// lives only in a table and report an incomplete view as complete.
+		s.mu.RUnlock()
+		return nil, errStoreClosed
+	}
 	tables, frozen, mem := s.tables, s.frozen, s.mem
 	// Hold the table-reader guard across the scan (acquired before releasing
 	// s.mu) so compaction cannot close a reader mid-iteration. It is released

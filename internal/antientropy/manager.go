@@ -83,8 +83,11 @@ type Manager struct {
 	touched   map[string]struct{}
 	// filling is true from the moment a rebuild installs its empty trees
 	// until its replay ends. The trees are incomplete then, so SyncState and
-	// BucketKeys do not serve them. Guarded by m.mu.
-	filling bool
+	// BucketKeys do not serve them. A rebuild whose store scan fails leaves
+	// filling set and rebuildPending set, so the trees stay unservable and
+	// the next sync round retries the rebuild. Both guarded by m.mu.
+	filling        bool
+	rebuildPending bool
 }
 
 func New(r *ring.Ring, s *store.Store, selfID string, replicationFactor int, timeout time.Duration) *Manager {
@@ -210,16 +213,21 @@ func (m *Manager) rebuild(replicaRanges []ring.VnodeRange, primaryEnds []uint32)
 	m.mu.Unlock()
 
 	hashes, err := m.s.KeyHashes()
-	if err != nil {
-		slog.Error("antientropy: rebuild scan failed", "err", err)
-	} else {
+	if err == nil {
 		m.replayScan(hashes)
 	}
 
 	m.mu.Lock()
 	m.touched = nil
-	m.filling = false
+	// On a failed scan the trees hold only what callbacks added since the
+	// rebuild began. Serving them would tell a peer that every other key is
+	// absent, so they stay unservable until a retry succeeds.
+	m.filling = err != nil
+	m.rebuildPending = err != nil
 	m.mu.Unlock()
+	if err != nil {
+		slog.Error("antientropy: rebuild scan failed; trees unservable until the next sync round retries", "err", err)
+	}
 }
 
 // rebuildReplayBatch bounds how many keys replayScan installs per hold of the
@@ -282,11 +290,16 @@ func (m *Manager) maybeRebuild() {
 	replicaRanges := m.r.GetReplicaVnodeRanges(m.selfID, m.replicationFactor)
 	m.mu.RLock()
 	same := rangesEqual(m.ranges, replicaRanges)
+	pending := m.rebuildPending
 	m.mu.RUnlock()
-	if same {
+	switch {
+	case pending:
+		slog.Info("antientropy: retrying failed rebuild", "vnodes", len(replicaRanges))
+	case same:
 		return
+	default:
+		slog.Info("antientropy: replicated ranges changed; rebuilding trees", "vnodes", len(replicaRanges))
 	}
-	slog.Info("antientropy: replicated ranges changed; rebuilding trees", "vnodes", len(replicaRanges))
 	m.rebuild(replicaRanges, vnodeEnds(m.r.GetPrimaryVnodeRanges(m.selfID)))
 }
 
@@ -340,6 +353,14 @@ func (m *Manager) servableTree(vnodeHash uint32) (*merkle.Tree, bool) {
 	}
 	tree, ok := m.trees[vnodeHash]
 	return tree, ok
+}
+
+// treesIncomplete reports whether the trees are mid-rebuild or left partial
+// by a failed rebuild scan.
+func (m *Manager) treesIncomplete() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.filling
 }
 
 // rangesEqual reports whether the current range map matches the freshly
@@ -428,6 +449,11 @@ func (m *Manager) RemoveFromTrees(key string) {
 // coupon-collector expected time.
 func (m *Manager) syncRound() {
 	m.maybeRebuild()
+	if m.treesIncomplete() {
+		// The retry failed again. A partial tree would mark every missing
+		// key as a difference; wait for the next round instead.
+		return
+	}
 
 	end, ok := m.nextVnode()
 	if !ok {
