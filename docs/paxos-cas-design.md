@@ -223,7 +223,8 @@ was reverted in favor of this document. It re-derives in a session.
    (`{key, ballot}` → promise + committed `entry NodeResponse`),
    `POST /paxos/propose` (`Mutation` → promise), and `POST /paxos/commit`
    (`Mutation` → 204, apply-then-clear). Phase requests ride `casClient`
-   (2× replica timeout).
+   (2× replica timeout), or `crossDCCASClient` (2× the cross-DC replica
+   timeout) for a replica in another DC.
 3. Coordinator: `coordinateWrite` replaces the `casRoutedElsewhere` branch
    with `paxosCAS(w, key, incoming, wr)`. `GetNode` intercepts
    `?consistency=serial` before `requestedQuorum`, which still rejects

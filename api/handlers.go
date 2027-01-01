@@ -161,6 +161,9 @@ type Handler struct {
 	// replica-local store read, so its round trip is bounded by the replica
 	// timeout plus the peer's local work, not by one replica hop.
 	casClient *http.Client
+	// crossDCCASClient is casClient for a replica in another DC: twice the
+	// WAN replica budget. Selected by casClientForDC.
+	crossDCCASClient *http.Client
 	// acceptor holds this node's replica-side paxos state for conditional
 	// writes. Defaults to memory-only; main installs a persistent one
 	// alongside a persistent store (see SetPaxosAcceptor).
@@ -208,6 +211,7 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 		replicaClient:        nodeClient(cfg.ReplicaTimeout, transport),
 		crossDCClient:        nodeClient(crossDCTimeout(cfg), transport),
 		casClient:            nodeClient(2*cfg.ReplicaTimeout, transport),
+		crossDCCASClient:     nodeClient(2*crossDCTimeout(cfg), transport),
 		acceptor:             paxos.NewAcceptor(),
 		scheme:               NodeScheme(cfg.TLS),
 		requirePeerCert:      cfg.RequirePeerCert,
@@ -324,10 +328,25 @@ func (h *Handler) SetResyncTrigger(t ResyncTrigger) {
 // budget for a peer in another DC, the same-DC budget otherwise. An unlabeled
 // node or peer counts as local (see antientropy.isRemoteDC for the same rule).
 func (h *Handler) clientForDC(nodeDC string) *http.Client {
-	if h.selfDC != "" && nodeDC != "" && h.selfDC != nodeDC {
+	if h.isRemoteDC(nodeDC) {
 		return h.crossDCClient
 	}
 	return h.replicaClient
+}
+
+// isRemoteDC reports whether a peer labeled nodeDC sits in another DC. Both
+// labels must be set.
+func (h *Handler) isRemoteDC(nodeDC string) bool {
+	return h.selfDC != "" && nodeDC != "" && h.selfDC != nodeDC
+}
+
+// casClientForDC is clientForDC for paxos phase requests: the same DC rule,
+// on the CAS budgets.
+func (h *Handler) casClientForDC(nodeDC string) *http.Client {
+	if h.isRemoteDC(nodeDC) {
+		return h.crossDCCASClient
+	}
+	return h.casClient
 }
 
 // SetSyncTreeProvider installs the provider used to serve anti-entropy sync

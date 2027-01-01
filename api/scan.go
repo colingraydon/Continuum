@@ -136,7 +136,7 @@ func (h *Handler) coordinatorScan(w http.ResponseWriter, params scanParams) {
 				results <- nodeScanResult{nodeID: m.ID, items: keyItemsToScanItems(items), err: err}
 				return
 			}
-			items, err := h.remoteScan(m.Address, params)
+			items, err := h.remoteScan(m.Address, m.DC, params)
 			results <- nodeScanResult{nodeID: m.ID, items: items, err: err}
 		}(m)
 	}
@@ -175,8 +175,9 @@ func (h *Handler) scanTargets() []*gossip.Member {
 
 // remoteScan runs a local-mode scan on a peer. The URL is built structurally:
 // the host comes from cluster membership (never from the client) and the
-// client-provided prefix/after travel only as encoded query values.
-func (h *Handler) remoteScan(address string, params scanParams) ([]ScanItem, error) {
+// client-provided prefix/after travel only as encoded query values. A peer in
+// another DC (dc) gets the WAN budget (see clientForDC).
+func (h *Handler) remoteScan(address, dc string, params scanParams) ([]ScanItem, error) {
 	q := url.Values{}
 	q.Set("prefix", params.prefix)
 	q.Set("after", params.after)
@@ -187,7 +188,7 @@ func (h *Handler) remoteScan(address string, params scanParams) ([]ScanItem, err
 		return nil, err
 	}
 	req.Header.Set(headerXProxiedFrom, h.selfID)
-	resp, err := h.replicaClient.Do(req)
+	resp, err := h.clientForDC(dc).Do(req)
 	if err != nil {
 		return nil, err
 	}
