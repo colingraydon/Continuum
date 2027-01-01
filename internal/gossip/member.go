@@ -91,6 +91,9 @@ type MemberList struct {
 	leaving bool
 	// obs receives status transitions and refutations; see SetObserver.
 	obs Observer
+	// fireMu serializes callback delivery; see fire. It is never taken
+	// with mu held.
+	fireMu sync.Mutex
 }
 
 func NewMemberList(selfID, selfAddress string, onChange func(member *Member, status MemberStatus)) *MemberList {
@@ -227,14 +230,47 @@ func memberEvents(m, prev *Member) []memberEvent {
 	return out
 }
 
-// fire invokes each deferred callback. Must be called with ml.mu released.
-func fire(onChange func(*Member, MemberStatus), events []memberEvent) {
-	if onChange == nil {
+// fire delivers deferred callbacks. Must be called with ml.mu released.
+//
+// Delivery is level-triggered and serialized (issue #211). Mutators release
+// ml.mu before they fire, so two events for one member can reach fire in
+// either order: a dead verdict's callback could run after the alive callback
+// of the heartbeat that overtook it, and the ring would drop a live node for
+// good, since later alive-to-alive heartbeats fire nothing. So fire does not
+// hand out the state the event was raised with. It takes fireMu, reads the
+// member's current entry, and passes that entry and its status. Every
+// mutation is followed by a fire that starts after it, and fires run one at
+// a time, so the last callback for a member always carries its latest state:
+// whatever order the callbacks ran in, the ring ends where the list is.
+//
+// A callback can therefore see a status again (a dead event that finds the
+// member alive is delivered as alive), so it must apply the state it is
+// given, not count transitions. MemberBootstrapped is a one-off signal that
+// the list does not store, and passes through as raised. A callback must not
+// call a member-list mutator on its own goroutine: the mutator's fire would
+// wait on fireMu, which the callback holds. Reads are fine.
+func (ml *MemberList) fire(onChange func(*Member, MemberStatus), events []memberEvent) {
+	if onChange == nil || len(events) == 0 {
 		return
 	}
+	ml.fireMu.Lock()
+	defer ml.fireMu.Unlock()
 	for _, e := range events {
-		onChange(e.m, e.status)
+		onChange(ml.current(e))
 	}
+}
+
+// current returns the member and status fire delivers for e: the member's
+// entry as it is now, or e itself for the bootstrapped signal.
+func (ml *MemberList) current(e memberEvent) (*Member, MemberStatus) {
+	if e.status == MemberBootstrapped {
+		return e.m, e.status
+	}
+	m, ok := ml.Get(e.m.ID)
+	if !ok {
+		return e.m, e.status
+	}
+	return m, m.Status
 }
 
 // supersedes reports whether the incoming view of a member should replace the
@@ -346,7 +382,7 @@ func (ml *MemberList) Merge(incoming []*Member) {
 	obs := ml.obs
 	ml.mu.Unlock()
 
-	fire(onChange, events)
+	ml.fire(onChange, events)
 	if afterInc != beforeInc {
 		obs.Refuted()
 	}
@@ -373,10 +409,11 @@ func (ml *MemberList) SetBootstrapping(id string, v bool) {
 	m.Bootstrapping = v
 	m.Heartbeat++
 	m.UpdatedAt = time.Now()
+	cp := *m
 	onChange := ml.onChange
 	ml.mu.Unlock()
-	if !v && wasBootstrapping && onChange != nil {
-		onChange(m, MemberBootstrapped)
+	if !v && wasBootstrapping {
+		ml.fire(onChange, []memberEvent{{&cp, MemberBootstrapped}})
 	}
 }
 
@@ -479,7 +516,7 @@ func (ml *MemberList) markSuspect(id string, seen *Member) {
 	ml.mu.Unlock()
 
 	obs.MemberSuspected()
-	fire(onChange, []memberEvent{{&cp, MemberSuspect}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberSuspect}})
 }
 
 func (ml *MemberList) markDead(id string, seen *Member) {
@@ -499,7 +536,7 @@ func (ml *MemberList) markDead(id string, seen *Member) {
 	if wasSuspect {
 		obs.SuspectDeclaredDead()
 	}
-	fire(onChange, []memberEvent{{&cp, MemberDead}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberDead}})
 }
 
 // BeginLeave marks this node leaving, the first step of a graceful shutdown.
@@ -521,7 +558,7 @@ func (ml *MemberList) BeginLeave() bool {
 	onChange := ml.onChange
 	ml.mu.Unlock()
 
-	fire(onChange, []memberEvent{{&cp, MemberLeaving}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberLeaving}})
 	return true
 }
 
@@ -543,7 +580,7 @@ func (ml *MemberList) markLeavingDead(id string, seen *Member) {
 	onChange := ml.onChange
 	ml.mu.Unlock()
 
-	fire(onChange, []memberEvent{{&cp, MemberDead}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberDead}})
 }
 
 // Leave marks this node dead as part of a graceful shutdown. It bumps the
@@ -561,7 +598,7 @@ func (ml *MemberList) Leave() {
 	onChange := ml.onChange
 	ml.mu.Unlock()
 
-	fire(onChange, []memberEvent{{&cp, MemberDead}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberDead}})
 }
 
 func (ml *MemberList) Add(id, address string) {
@@ -614,12 +651,11 @@ func (ml *MemberList) AddWithGossip(id, address, gossipAddr string) {
 		Status:      MemberAlive,
 	}
 	ml.members[id] = m
+	cp := *m
 	onChange := ml.onChange
 	ml.mu.Unlock()
 
-	if onChange != nil {
-		onChange(m, MemberAlive)
-	}
+	ml.fire(onChange, []memberEvent{{&cp, MemberAlive}})
 }
 
 // addSelf is AddWithGossip for this node's own ID. The self entry must stay
@@ -640,7 +676,7 @@ func (ml *MemberList) addSelf(address, gossipAddr string) {
 	onChange := ml.onChange
 	ml.mu.Unlock()
 
-	fire(onChange, []memberEvent{{&cp, MemberAlive}})
+	ml.fire(onChange, []memberEvent{{&cp, MemberAlive}})
 }
 
 // Get returns a snapshot copy of the member with the given id. See GetAll

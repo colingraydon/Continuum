@@ -121,6 +121,20 @@ five nodes at RF 3 instead (issue #199):
 Both failed every run before voters came from the seat ring (see
 [Client Consistency](client-consistency.md)).
 
+### A flapping member
+
+`TestSimFlappingNode_RingsMatchMemberLists` in `flap_test.go` runs four
+nodes. For 1.5 seconds two of them keep declaring the fourth suspect and then
+dead, while its heartbeats keep arriving by gossip. The third peer stays
+steady, so the flapping node keeps hearing the cluster. When the storm
+stops, every node's ring must match its own member list (every member that is
+not dead is on the ring) and every node must be alive everywhere. The
+harness does not re-mesh during the wait, because `POST /nodes` would put a
+lost member back on the ring and hide the failure. The scenario guards issue
+#211, membership callbacks running out of order. The race window is narrow,
+so the deterministic reproduction lives in `internal/gossip`, and this run
+checks the fix in the full node wiring.
+
 ## Trace conformance
 
 One scenario in this harness exists to serve the TLA+ specification rather than
