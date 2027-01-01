@@ -432,6 +432,14 @@ func (s *Store) Put(key, value string, v VectorClockVersion) error {
 // writes. When a WAL is installed, the tombstone (with its original wall time)
 // is logged and fsynced before being applied to memory.
 func (s *Store) Delete(key string, v VectorClockVersion) error {
+	return s.deleteAt(key, v, time.Time{})
+}
+
+// deleteAt is Delete with an incoming tombstone age (see DeleteWithAge). The
+// age is chosen and applied under the same lock as the tombstone, so no
+// reader and no flush ever sees the tombstone with a fresher age than the one
+// it ends up with.
+func (s *Store) deleteAt(key string, v VectorClockVersion, at time.Time) error {
 	if key == "" {
 		return ErrEmptyKey
 	}
@@ -443,10 +451,11 @@ func (s *Store) Delete(key string, v VectorClockVersion) error {
 		return err
 	}
 	if !applied {
+		s.lowerTombstoneAgeLocked(key, v, at)
 		s.mu.Unlock()
 		return nil
 	}
-	tombAt := time.Now()
+	tombAt := adoptedTombstoneAge(merged, v, at, time.Now())
 	var (
 		w   WAL
 		seq uint64
@@ -464,9 +473,10 @@ func (s *Store) Delete(key string, v VectorClockVersion) error {
 		}
 		w = s.wal
 	}
-	// Always record the current time so that a new deletion event (different
-	// clock) resets the TTL window. Equal-clock re-applications never reach
-	// this branch because mergeSibling rejects idempotent writes.
+	// A new deletion event (different clock) starts a fresh TTL window unless
+	// it carries an older age from another replica. Equal-clock
+	// re-applications never reach this branch because mergeSibling rejects
+	// idempotent writes.
 	s.commitEntry(key, merged, incoming, tombAt)
 	if s.onUpdate != nil {
 		s.onUpdate(key, entryHash(merged))
