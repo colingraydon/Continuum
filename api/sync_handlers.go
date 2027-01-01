@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -81,7 +82,12 @@ func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 	if !decodeBody(w, req, h.maxInternalBodyBytes, &body) {
 		return
 	}
-	h.applyPeerEntries("sync push", body.Entries)
+	if err := h.applyPeerEntries("sync push", body.Entries); err != nil {
+		// Not 204: the sender (a leaving node or the anti-entropy primary)
+		// must not treat entries the store rejected as delivered.
+		http.Error(w, errLocalWrite, http.StatusServiceUnavailable)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -90,25 +96,36 @@ func (h *Handler) PushSyncEntries(w http.ResponseWriter, req *http.Request) {
 // with an empty key is skipped and logged rather than failing the batch: the
 // client API never accepts "", so only a bad peer sends one, and stored it
 // would make every later flush fail (the sstable writer rejects empty keys).
-func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibling) {
+// A store error does not stop the batch: every other entry is still tried,
+// and the first error is returned so the caller can report the batch as not
+// applied.
+func (h *Handler) applyPeerEntries(source string, entries map[string][]SyncSibling) error {
+	var firstErr error
 	for key, sibs := range entries {
 		if key == "" {
 			slog.Warn(source+": skipping entries with an empty key", "count", len(sibs))
 			continue
 		}
 		for _, sib := range sibs {
-			v := store.VectorClockVersion{Clocks: sib.Clocks}
-			var err error
-			if sib.Deleted {
-				err = h.store.DeleteWithAge(key, v, sib.TombTime())
-			} else {
-				err = h.store.Put(key, sib.Value, v)
-			}
-			if err != nil {
+			if err := h.applyPeerSibling(key, sib); err != nil {
 				slog.Error(source+": apply failed", "key", key, "err", err)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("apply %q: %w", key, err)
+				}
 			}
 		}
 	}
+	return firstErr
+}
+
+// applyPeerSibling merges one peer-supplied sibling of key into the store. A
+// tombstone keeps the age it carries.
+func (h *Handler) applyPeerSibling(key string, sib SyncSibling) error {
+	v := store.VectorClockVersion{Clocks: sib.Clocks}
+	if sib.Deleted {
+		return h.store.DeleteWithAge(key, v, sib.TombTime())
+	}
+	return h.store.Put(key, sib.Value, v)
 }
 
 // GetSyncState returns the root hash and per-bucket hashes for the requested

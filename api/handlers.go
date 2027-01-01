@@ -31,6 +31,7 @@ const (
 	errNodeBootstrapping = "node is bootstrapping"
 	errNoNodes           = "no nodes available"
 	errLocalRead         = "local store read failed"
+	errLocalWrite        = "local store write failed"
 	// maxReplicationFactor bounds the client-supplied factor on /replicate
 	// before it reaches the ring's slice allocation. The ring itself clamps
 	// to the node count, but that bound is not a constant, so this is the

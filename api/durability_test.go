@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/colingraydon/continuum/internal/merkle"
 	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/store"
 )
@@ -77,7 +78,10 @@ func TestDeleteKey_ReplicaStoreFailureReturns503(t *testing.T) {
 	}
 }
 
-func TestPushSyncEntries_LogsAndReturns204OnStoreError(t *testing.T) {
+// TestPushSyncEntries_StoreErrorReturns503 checks that /sync/push reports a
+// failed store write instead of answering 204, so a leaving node or the
+// anti-entropy primary knows the entries did not land (#203).
+func TestPushSyncEntries_StoreErrorReturns503(t *testing.T) {
 	h := newTestHandler(t)
 	attachFailingWAL(h)
 
@@ -89,19 +93,48 @@ func TestPushSyncEntries_LogsAndReturns204OnStoreError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sync/push", bytes.NewReader(buf))
 	w := httptest.NewRecorder()
 	h.PushSyncEntries(w, req)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 (logs + continues), got %d", w.Code)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 when the store cannot apply the batch", w.Code)
 	}
 }
 
-func TestApplyEntries_LogsAndContinuesOnStoreError(t *testing.T) {
+// TestApplyEntries_ReturnsStoreError checks that a failed apply is returned
+// after the rest of the batch has been tried.
+func TestApplyEntries_ReturnsStoreError(t *testing.T) {
 	h := newTestHandler(t)
 	attachFailingWAL(h)
-	// Should not panic; the per-key error is logged and the next entry tried.
-	h.applyEntries(map[string][]SyncSibling{
+	err := h.applyEntries(map[string][]SyncSibling{
 		"a": {{Value: "v", Clocks: map[string]uint64{"x": 1}}},
 		"b": {{Deleted: true, Clocks: map[string]uint64{"x": 2}}},
 	})
+	if err == nil {
+		t.Fatal("applyEntries returned nil with a failing store")
+	}
+}
+
+// TestPullVnodeRange_ApplyError checks that a range whose entries the local
+// store cannot apply counts as a failed pull, so Bootstrap retries it instead
+// of marking it done while the data is missing (#203).
+func TestPullVnodeRange_ApplyError(t *testing.T) {
+	src := newTestHandler(t, withSelf("src"))
+	if err := src.store.Put("k", "v", store.VectorClockVersion{Clocks: map[string]uint64{"src": 1}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	srv := startTestServer(t, src)
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	src.ring.AddNode("src", addr)
+	var vnode uint32
+	for _, vr := range src.ring.GetPrimaryVnodeRanges("src") {
+		if vr.Contains(merkle.HashKey("k")) {
+			vnode = vr.End
+		}
+	}
+	h := newTestHandler(t)
+	attachFailingWAL(h)
+
+	if err := h.pullVnodeRange(addr, "", vnode); err == nil {
+		t.Fatal("pullVnodeRange returned nil although the local store rejected the entries")
+	}
 }
 
 func TestCleanupStaleKeys_LogsAndContinuesOnEvictError(t *testing.T) {

@@ -211,7 +211,7 @@ Ring topology shifted while down:
 5. `recover()` and `finalize()` drivers in `cmd/continuum/persist.go`. They are wired into the `main.go` ordering: recover → AE → gossip start → ListenAndServe → bootstrap (if seeds) → mark alive. Shutdown adds `finalize()` after `FlushHints`.
 6. Downtime gate enforced in `recover()`. Bump `gcTTL` to 24 h with an updated safety comment.
 7. New env var `DATA_DIR`. Empty → memory-only mode (preserves current test behavior).
-8. API change: `Put`/`Delete`/`Evict` return `error`. The handler returns 503 on local store failure without fanning out. The AE apply path logs + continues per key.
+8. API change: `Put`/`Delete`/`Evict` return `error`. The handler returns 503 on local store failure without fanning out. The `/sync/push` and bootstrap apply paths log each failed key and continue with the rest. Then `/sync/push` returns 503 and the bootstrap pull of that range fails and is retried.
 9. Tests:
    - `internal/wal/*_test.go` (framing, torn tail, rotation, replay, corruption).
    - `internal/store/snapshot_test.go` (round-trip, identity refusal, header CRC).
