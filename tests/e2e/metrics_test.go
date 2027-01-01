@@ -26,13 +26,13 @@ func TestProcessMetricsReflectMembershipWithoutStats(t *testing.T) {
 	body := scrape(t, n)
 
 	for _, want := range []string{
-		"continuum_ring_healthy_nodes 1",
-		"continuum_ring_node_count 1",
-		`continuum_http_requests_total{method="PUT",path="/keys/",status="204"} 1`,
+		"continuum_ring_healthy_nodes 1\n",
+		"continuum_ring_node_count 1\n",
+		`continuum_http_requests_total{method="PUT",path="/keys/",status="204"} 1` + "\n",
 		"go_goroutines",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("/metrics is missing %q", want)
+			t.Errorf("/metrics is missing %q", strings.TrimSpace(want))
 		}
 	}
 }
@@ -50,7 +50,7 @@ func TestProcessMetricsReportPendingHints(t *testing.T) {
 		t.Fatalf("W=1 PUT with the peer down: %d, want 204", code)
 	}
 
-	want := `continuum_hints_pending{node="` + n2.id + `"} 1`
+	want := `continuum_hints_pending{node="` + n2.id + `"} 1` + "\n"
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		body := scrape(t, n1)
@@ -58,7 +58,7 @@ func TestProcessMetricsReportPendingHints(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("/metrics never showed %q", want)
+			t.Fatalf("/metrics never showed %q", strings.TrimSpace(want))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -179,12 +179,12 @@ func TestProcessMetricsReportNodeInternals(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`continuum_paxos_cas_requests_total{outcome="committed"} 1`,
-		`continuum_paxos_phase_duration_seconds_count{phase="commit"} 1`,
-		`continuum_paxos_acceptor_votes_total{phase="accept",result="granted"} 1`,
+		`continuum_paxos_cas_requests_total{outcome="committed"} 1` + "\n",
+		`continuum_paxos_phase_duration_seconds_count{phase="commit"} 1` + "\n",
+		`continuum_paxos_acceptor_votes_total{phase="accept",result="granted"} 1` + "\n",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("/metrics is missing %q after one CAS write", want)
+			t.Errorf("/metrics is missing %q after one CAS write", strings.TrimSpace(want))
 		}
 	}
 }
