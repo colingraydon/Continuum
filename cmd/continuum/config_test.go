@@ -416,6 +416,7 @@ func TestLoadConfig_SafetyWindows(t *testing.T) {
 	t.Setenv("TOMBSTONE_GC_TTL_MS", "7200000") // 2h
 	t.Setenv("HINT_TTL_MS", "600000")          // 10m
 	t.Setenv("HINT_CAP_PER_NODE", "500")
+	t.Setenv("SYNC_INTERVAL_MS", "10000") // a 25m pass, so 2h covers four
 	cfg = loadConfig()
 	if cfg.gcTTL != 2*time.Hour || cfg.hintTTL != 10*time.Minute || cfg.hintCapPerNode != 500 {
 		t.Errorf("overrides = gc %v, hint %v, cap %d; want 2h, 10m, 500", cfg.gcTTL, cfg.hintTTL, cfg.hintCapPerNode)
@@ -443,5 +444,53 @@ func TestLoadConfig_CrossDCReplicaTimeoutDefault(t *testing.T) {
 				t.Errorf("crossDCReplicaTimeout = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The GC window must cover several full anti-entropy passes, or a replica
+// that missed a delete may not be synced before peers purge the tombstone
+// (#214). A pass is this node's vnodes × SYNC_INTERVAL_MS, and
+// × CROSS_DC_SYNC_EVERY once SELF_DC is set.
+func TestValidateGCCoversSync(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     config
+		wantErr bool
+	}{
+		{"defaults", syncCfg(24*time.Hour, 150, 1, 30*time.Second, "", 4), false},
+		{"multi-DC defaults", syncCfg(24*time.Hour, 150, 1, 30*time.Second, "dc1", 4), false},
+		{"1h window at defaults", syncCfg(time.Hour, 150, 1, 30*time.Second, "", 4), true},
+		{"slow sync interval", syncCfg(24*time.Hour, 150, 1, 10*time.Minute, "", 4), true},
+		{"heavy weight across DCs", syncCfg(24*time.Hour, 150, 2, 30*time.Second, "dc1", 4), true},
+		{"fast sync allows a short window", syncCfg(time.Hour, 150, 1, time.Second, "", 4), false},
+		{"unlabeled node ignores cross-DC pacing", syncCfg(6*time.Hour, 150, 1, 30*time.Second, "", 100), false},
+		{"zero weight counts as one", syncCfg(24*time.Hour, 150, 0, 30*time.Second, "", 4), false},
+		{"weight capped like the ring", syncCfg(24*time.Hour, 150, 1000, time.Second, "", 4), false},
+		{"overflowing product", syncCfg(24*time.Hour, 1<<40, 16, time.Hour, "dc1", 1<<20), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateGCCoversSync(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateGCCoversSync = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "TOMBSTONE_GC_TTL_MS") {
+				t.Errorf("error does not name TOMBSTONE_GC_TTL_MS: %v", err)
+			}
+		})
+	}
+}
+
+func syncCfg(gcTTL time.Duration, replicas int, weight float64, interval time.Duration, dc string, every int) config {
+	return config{gcTTL: gcTTL, replicas: replicas, selfWeight: weight, syncInterval: interval, selfDC: dc, crossDCSyncEvery: every}
+}
+
+// parseConfig applies the rule: a 2h window is too short for the default
+// 30s interval and fails startup.
+func TestParseConfig_GCWindowTooShortForSync(t *testing.T) {
+	t.Setenv("TOMBSTONE_GC_TTL_MS", "7200000") // 2h; a default pass is 75m
+	t.Setenv("HINT_TTL_MS", "600000")
+	if _, err := parseConfig(); err == nil || !strings.Contains(err.Error(), "anti-entropy") {
+		t.Errorf("parseConfig err = %v, want an anti-entropy pass error", err)
 	}
 }

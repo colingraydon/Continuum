@@ -15,6 +15,7 @@ import (
 	"github.com/colingraydon/continuum/internal/antientropy"
 	"github.com/colingraydon/continuum/internal/apitoken"
 	"github.com/colingraydon/continuum/internal/gossip"
+	"github.com/colingraydon/continuum/internal/ring"
 	"github.com/colingraydon/continuum/internal/tlsconf"
 )
 
@@ -297,6 +298,9 @@ func parseConfig() (config, error) {
 	if err := validateSafetyWindows(cfg.gcTTL, cfg.hintTTL); err != nil {
 		return config{}, err
 	}
+	if err := validateGCCoversSync(cfg); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
 }
 
@@ -443,6 +447,51 @@ const (
 // heartbeats could come back inside the window while peers have already
 // purged its tombstones. One hour gives a 2.5-minute margin.
 const minGCTTL = time.Hour
+
+// minGCPasses is how many full anti-entropy passes the tombstone GC window
+// must cover. One pass is not enough: a replica that missed a delete is
+// repaired on its range's turn in the pass, and a failed sync waits for the
+// next one. Four leaves room for failures and still accepts the defaults
+// across DCs (four 5-hour passes in the 24-hour window).
+const minGCPasses = 4
+
+// validateGCCoversSync rejects a tombstone GC window shorter than
+// minGCPasses full anti-entropy passes. Anti-entropy syncs one primary vnode
+// per SYNC_INTERVAL_MS, and this node is primary for about REPLICAS ×
+// SELF_WEIGHT vnodes. With SELF_DC set, a replica in another DC is synced
+// only every CROSS_DC_SYNC_EVERY rounds, so its pass is that much longer. If
+// the window is shorter, peers can purge a tombstone before the replica that
+// missed the delete is synced, and the deleted value comes back.
+func validateGCCoversSync(c config) error {
+	weight := min(c.selfWeight, ring.MaxWeight)
+	if !(weight > 0) {
+		weight = 1
+	}
+	vnodes := max(math.Round(float64(c.replicas)*weight), 1)
+	pass := vnodes * float64(c.syncInterval)
+	if c.selfDC != "" {
+		pass *= float64(c.crossDCSyncEvery)
+	}
+	need := pass * minGCPasses
+	if float64(c.gcTTL) >= need {
+		return nil
+	}
+	want := "longer than any duration"
+	if need < float64(math.MaxInt64) {
+		want = "at least " + time.Duration(need).String()
+	}
+	return fmt.Errorf("TOMBSTONE_GC_TTL_MS (%v) must cover %d full anti-entropy passes (%s; one pass is %.0f vnodes × SYNC_INTERVAL_MS %v%s): "+
+		"a replica that missed a delete might not be synced before peers purge the tombstone",
+		c.gcTTL, minGCPasses, want, vnodes, c.syncInterval, crossDCNote(c))
+}
+
+// crossDCNote names the cross-DC factor in validateGCCoversSync's error.
+func crossDCNote(c config) string {
+	if c.selfDC == "" {
+		return ""
+	}
+	return fmt.Sprintf(" × CROSS_DC_SYNC_EVERY %d", c.crossDCSyncEvery)
+}
 
 // validateSafetyWindows rejects window settings that could resurrect deleted
 // data. A hint holds a write made before it was buffered. If it can outlive

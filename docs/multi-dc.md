@@ -155,7 +155,9 @@ WAN spends bandwidth to learn nothing. So a replica in another DC is compared
 only every `CROSS_DC_SYNC_EVERY` rounds (default 4), while local replicas keep
 the full cadence. The round-robin guarantee scales accordingly. A full cross-DC
 pass takes `vnodes × SYNC_INTERVAL_MS × CROSS_DC_SYNC_EVERY`, which is still
-bounded, just slower. The first round after startup always crosses the WAN,
+bounded, just slower. A node with `SELF_DC` set refuses to start if
+`TOMBSTONE_GC_TTL_MS` is shorter than four of these passes (20 hours at the
+defaults). The first round after startup always crosses the WAN,
 because a node that just came up is when remote divergence is most likely.
 
 ### Dropped hints escalate instead of waiting
