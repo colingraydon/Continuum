@@ -123,3 +123,33 @@ func TestSignedPacketsFitTheLimit(t *testing.T) {
 		}
 	}
 }
+
+// GOSSIP_KEY="k1, k2" must store "k2", not " k2": otherwise a node that
+// rotates k2 to first place signs with " k2" and no peer verifies it (#216).
+func TestParseKeysTrimsSpace(t *testing.T) {
+	long := strings.Repeat("k", MinKeyBytes)
+	keys, err := ParseKeys(" " + long + " ,\t" + long + "2\n")
+	if err != nil {
+		t.Fatalf("ParseKeys: %v", err)
+	}
+	if len(keys) != 2 || string(keys[0]) != long || string(keys[1]) != long+"2" {
+		t.Errorf("ParseKeys kept surrounding whitespace: %q", keys)
+	}
+}
+
+func TestParseKeysRejectsEmptyKey(t *testing.T) {
+	long := strings.Repeat("k", MinKeyBytes)
+	for _, in := range []string{long + ",", long + ", ,", " ", ",," + long} {
+		_, err := ParseKeys(in)
+		if err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("ParseKeys(%.10q...) err = %v, want an empty-key error", in, err)
+		}
+	}
+}
+
+// A key padded to MinKeyBytes with spaces is still too short once trimmed.
+func TestParseKeysLengthCountsTrimmedKey(t *testing.T) {
+	if _, err := ParseKeys(strings.Repeat("k", MinKeyBytes-1) + " "); err == nil {
+		t.Error("a key that is only long enough because of trailing space was accepted")
+	}
+}
