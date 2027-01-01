@@ -71,15 +71,26 @@ func removeSnapshot(path string) {
 	}
 }
 
+// errTreesIncomplete is returned by SaveSnapshot when the trees do not cover
+// the store: a restore would serve them as complete.
+var errTreesIncomplete = errors.New("antientropy: trees incomplete (rebuild failed); snapshot not written")
+
 // SaveSnapshot atomically writes the manager's current trees to path. Call at
 // graceful shutdown, after writes have drained, so the store's LastSeq is
-// final and the trees are quiescent.
+// final and the trees are quiescent. It waits for a running rebuild to end,
+// and it writes nothing when a failed rebuild left the trees partial.
 func (m *Manager) SaveSnapshot(path string) error {
+	m.rebuildMu.Lock()
+	defer m.rebuildMu.Unlock()
 	snap := treeSnapshot{
 		LastSeq: m.s.LastSeq(),
 		Trees:   make(map[string]map[string]uint32),
 	}
 	m.mu.RLock()
+	if m.filling {
+		m.mu.RUnlock()
+		return errTreesIncomplete
+	}
 	for end, vr := range m.ranges {
 		snap.Ranges = append(snap.Ranges, vr)
 		snap.Trees[strconv.FormatUint(uint64(end), 10)] = m.trees[end].Dump()
