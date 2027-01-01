@@ -84,6 +84,9 @@ func makeMemberChangeCallback(r, seats *ring.Ring, hptr *atomic.Pointer[api.Hand
 			if h := hptr.Load(); h != nil {
 				go h.DeliverHints(m.ID, m.Address)
 			}
+		case gossip.MemberLeaving:
+			// Stays on the ring: the ring's health filter moves writes off
+			// it, and reads still ask it until it is dead.
 		case gossip.MemberDead:
 			r.RemoveNode(m.ID)
 			slog.Info("removed dead member from ring", "member", m.ID)
@@ -272,7 +275,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	n.gossiper.Start(ctx)
+	gossipCtx, stopGossip := context.WithCancel(context.Background())
+	defer stopGossip()
+	n.stopGossip = stopGossip
+	n.gossiper.Start(gossipCtx)
 	discarded := n.persist != nil && n.persist.discardedData
 	bootstrapping := n.beginBootstrap(discarded)
 

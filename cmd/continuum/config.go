@@ -40,6 +40,10 @@ type config struct {
 	replicaTimeout       time.Duration
 	syncInterval         time.Duration
 	hintDeliveryInterval time.Duration
+	// leaveNoticeWait (LEAVE_NOTICE_WAIT_MS) is how long a graceful shutdown
+	// waits after each membership notice (leaving, then dead) before the next
+	// step, so peers act on the notice first. See node.shutdown.
+	leaveNoticeWait time.Duration
 	// crossDCReplicaTimeout bounds a replica hop across the WAN; a
 	// cross-continent round trip does not fit the same-DC budget.
 	crossDCReplicaTimeout time.Duration
@@ -252,6 +256,12 @@ func loadConfig() config {
 	return cfg
 }
 
+// defaultLeaveNoticeWait is two gossip rounds. The notices are sent straight
+// to every peer, so one round trip is usually enough; the second round
+// covers a lost datagram, since every peer's next round repeats the notice
+// to its own fanout.
+const defaultLeaveNoticeWait = 2 * time.Second
+
 // parseConfig reads the node's configuration from the environment and
 // returns an error for any setting that is invalid.
 func parseConfig() (config, error) {
@@ -272,6 +282,7 @@ func parseConfig() (config, error) {
 		replicaTimeout:        replicaTimeout,
 		syncInterval:          e.durationMs("SYNC_INTERVAL_MS", 30*time.Second),
 		hintDeliveryInterval:  e.durationMs("HINT_DELIVERY_INTERVAL_MS", 30*time.Second),
+		leaveNoticeWait:       e.durationMs("LEAVE_NOTICE_WAIT_MS", defaultLeaveNoticeWait),
 		crossDCReplicaTimeout: e.durationMs("CROSS_DC_REPLICA_TIMEOUT_MS", defaultCrossDCReplicaTimeout(replicaTimeout)),
 		crossDCSyncEvery:      e.positiveInt("CROSS_DC_SYNC_EVERY", 4),
 		selfWeight:            e.positiveFloat("SELF_WEIGHT", 1.0),

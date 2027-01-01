@@ -38,7 +38,11 @@ type node struct {
 	acceptor       *paxos.Acceptor
 	server         *http.Server
 	compactionDone chan struct{}
-	merklePath     string
+	// stopGossip ends the gossip loops. They run on their own context, not
+	// the signal one, so the node keeps gossiping its leaving state, and
+	// hearing its peers, through the first steps of shutdown.
+	stopGossip context.CancelFunc
+	merklePath string
 	// metrics is the node's metrics registry (served on GET /metrics) and the handler's Observer.
 	metrics *metrics.Metrics
 }
@@ -109,11 +113,19 @@ func newMemberList(cfg config, r, seats *ring.Ring, hptr *atomic.Pointer[api.Han
 	if cfg.dataDir != "" {
 		restorePersistedIncarnation(cfg.dataDir, ml)
 	}
-	r.SetHealthFilter(func(id string) bool {
+	r.SetHealthFilter(aliveFilter(ml))
+	return ml
+}
+
+// aliveFilter is the ring's health filter: only alive members take writes
+// and count as healthy replicas. Suspect, leaving and dead members are
+// skipped, and the ring substitutes the next healthy node. Reads add leaving
+// owners back themselves (see api.Handler.leavingOwners).
+func aliveFilter(ml *gossip.MemberList) func(id string) bool {
+	return func(id string) bool {
 		m, ok := ml.Get(id)
 		return ok && m.Status == gossip.MemberAlive
-	})
-	return ml
+	}
 }
 
 // openGossipTransport binds the gossip UDP port, installs the HMAC keys, and
@@ -387,16 +399,40 @@ func awaitPeers(ctx context.Context, ml *gossip.MemberList, grace, interval time
 	}
 }
 
+// awaitNotice waits leaveNoticeWait after a membership notice reached
+// peers, so they act on it before the next shutdown step. A node with no
+// peers has no one to wait for.
+func (n *node) awaitNotice(peers int) {
+	if peers > 0 {
+		time.Sleep(n.cfg.leaveNoticeWait)
+	}
+}
+
 // shutdown hands data off, drains requests, and closes durable state, in the
-// order each step depends on.
+// order each step depends on. The leave protocol (#191) comes first:
+//
+//  1. Announce leaving and wait leaveNoticeWait. Peers route new writes to
+//     the next healthy node, and keep reading from this one. The node still
+//     serves everything meanwhile, so requests that picked it before the
+//     notice landed succeed.
+//  2. Drain: refuse client requests, replica sub-writes, sync pushes and
+//     membership changes (503), and wait for those in flight. Replica reads,
+//     anti-entropy reads, paxos and status routes stay open.
+//  3. Push every key to the nodes that replicate it once this node is gone.
+//  4. Announce dead and wait leaveNoticeWait, so peers stop reading from the
+//     node before its listener closes.
+//  5. Close the listener and drain what is left.
 func (n *node) shutdown() {
-	// Stop taking requests first. Every write this node acknowledged is then
-	// in the store before the key push, and every hint an in-flight request
-	// buffers is in the hint store before the flush and close below.
-	slog.Info("shutdown: draining in-flight requests")
+	slog.Info("shutdown: announcing leave", "wait", n.cfg.leaveNoticeWait)
+	n.awaitNotice(n.gossiper.NotifyLeaving())
+
+	// Stop taking writes. Every write this node acknowledged is then in the
+	// store before the key push, and every hint an in-flight request buffers
+	// is in the hint store before the flush and close below.
+	slog.Info("shutdown: draining in-flight writes")
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer drainCancel()
-	if err := n.server.Shutdown(drainCtx); err != nil {
+	if err := n.handler.DrainForLeave(drainCtx); err != nil {
 		slog.Error("shutdown: drain failed", "err", err)
 	}
 	// A write that met quorum has returned, but its slower replicas may not
@@ -406,8 +442,21 @@ func (n *node) shutdown() {
 	slog.Info("shutdown: pushing keys to successors")
 	n.handler.PushKeysToSuccessors()
 
-	slog.Info("shutdown: notifying peers")
-	n.gossiper.NotifyDead()
+	slog.Info("shutdown: notifying peers", "wait", n.cfg.leaveNoticeWait)
+	n.awaitNotice(n.gossiper.NotifyDead())
+	// Freeze this node's view of the cluster: peers stop gossiping to a dead
+	// node, and its failure detector would otherwise bury them one by one
+	// while the hint flush below still needs them alive.
+	if n.stopGossip != nil {
+		n.stopGossip()
+	}
+
+	slog.Info("shutdown: closing the listener")
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer closeCancel()
+	if err := n.server.Shutdown(closeCtx); err != nil {
+		slog.Error("shutdown: listener drain failed", "err", err)
+	}
 
 	slog.Info("shutdown: flushing pending hints to alive nodes")
 	n.handler.DeliverPendingHints()
