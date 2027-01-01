@@ -109,6 +109,11 @@ the coordinator consumes.
 - A scan consults all alive nodes, which is a superset of every key's replica
   set. It merges with the same dominance rules as reads, so it reflects
   at least everything any single healthy replica knows.
+- Because a scan also reads nodes that do not replicate a key, a stale copy on
+  a non-owner would be listed once the key's tombstone is collected on its
+  replicas. Coordinators therefore keep no copy of keys they do not replicate
+  (#202). Copies a node kept from before a ring change are evicted when the
+  new owner finishes bootstrapping.
 - If any alive node fails to respond, the scan returns 503 rather than a
   partial result. Silently missing a failed node's keys is worse than an error
   the client can retry.

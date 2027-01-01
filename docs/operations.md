@@ -223,7 +223,7 @@ rate(continuum_gossip_datagrams_dropped_total[5m])
 Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
 1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged. A write that met its quorum may still be waiting on a slower replica, so the node also waits, for at most one replica timeout, until those writes have stored a hint for each replica that failed.
-2. Pushes every local key to the alive nodes that replicate it once this node is gone: its replica set on the ring without this node, which includes the node that takes over this node's slot. See [Data migration](data-migration.md#leave-push-based-migration).
+2. Pushes every local key it replicates on the current ring to the alive nodes that replicate it once this node is gone: its replica set on the ring without this node, which includes the node that takes over this node's slot. See [Data migration](data-migration.md#leave-push-based-migration).
 3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3. It bumps its heartbeat with the dead mark, so peers take the notice over the entry they already hold.
 4. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
 5. Waits for a running compaction to finish, if `DATA_DIR` is set.

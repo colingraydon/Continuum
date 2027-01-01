@@ -192,26 +192,17 @@ func (lc leaveCluster) heirKey(t *testing.T, rf int) (key, heir string) {
 	for i := 0; i < 1000; i++ {
 		k := fmt.Sprintf("leave-%d", i)
 		now := lc.leaving.ring.GetReplicationNodes(k, rf)
-		if !nodeInList(now, "a") {
+		if !containsNode(now, "a") {
 			continue
 		}
 		for _, n := range after.GetReplicationNodes(k, rf) {
-			if !nodeInList(now, n.ID) {
+			if !containsNode(now, n.ID) {
 				return k, n.ID
 			}
 		}
 	}
 	t.Fatal("no key with a new heir found")
 	return "", ""
-}
-
-func nodeInList(nodes []*ring.Node, id string) bool {
-	for _, n := range nodes {
-		if n.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // TestPushKeysToSuccessors_ReachesNodeThatTakesOver covers #155: a graceful
@@ -617,7 +608,7 @@ func keyWithNonPrimaryReplica(t *testing.T, r *ring.Ring, id string, rf int) str
 	for i := 0; i < 1000; i++ {
 		k := fmt.Sprintf("replica-%d", i)
 		nodes := r.GetReplicationNodes(k, rf)
-		if nodes[0].ID != id && nodeInList(nodes, id) {
+		if nodes[0].ID != id && containsNode(nodes, id) {
 			return k
 		}
 	}
