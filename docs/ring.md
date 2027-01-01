@@ -27,7 +27,7 @@ Red-Black Tree Ceiling(position) → first vnode ≥ position
 ↓
 If none found → wrap to first vnode on ring
 ↓
-If health filter set → skip dead/suspect nodes, walk forward
+If health filter set → skip suspect/leaving/dead nodes, walk forward
 ↓
 Return physical node for that vnode
 ```

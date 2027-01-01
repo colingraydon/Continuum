@@ -20,6 +20,7 @@
 | `REPLICA_TIMEOUT_MS` | `500` | Timeout in milliseconds for inter-node replication and read calls |
 | `SYNC_INTERVAL_MS` | `30000` | Interval between anti-entropy sync rounds. A longer interval makes a full pass longer, and `TOMBSTONE_GC_TTL_MS` must cover four passes |
 | `HINT_DELIVERY_INTERVAL_MS` | `30000` | Interval between hint delivery sweeps to alive targets (a backstop for event-driven delivery) |
+| `LEAVE_NOTICE_WAIT_MS` | `2000` | How long a graceful shutdown waits after it announces `leaving`, and again after it announces `dead`, so peers act on each notice before the next step. The default is two gossip rounds. A node with no peers skips both waits. See [Shutdown](#shutdown) |
 | `CROSS_DC_REPLICA_TIMEOUT_MS` | `REPLICA_TIMEOUT_MS`, at least `2000` | Timeout for a replica hop to another DC: writes, reads, scans and migration. Paxos phases for CAS get twice this. When unset, it is the larger of `REPLICA_TIMEOUT_MS` and 2000, so a hop to another DC never gets less time than a hop inside one. Applies only between two DC-labeled nodes |
 | `CROSS_DC_SYNC_EVERY` | `4` | Anti-entropy syncs a replica in another DC every nth round. `1` restores the pre-multi-DC behavior of every round |
 | `API_TOKEN` | (none) | Shared secret, at least 32 bytes. When set, every HTTP request except `GET /health` and `GET /metrics` needs `Authorization: Bearer <token>`, and nodes send it on their own node-to-node requests. Comma-separate two tokens to rotate (send the first, accept any). Use it with TLS. See [Security](security.md#api-token) |
@@ -168,6 +169,7 @@ The metrics live on a registry the node owns (`internal/metrics`). The registry,
 | `continuum_ring_distribution_variance` | Gauge | Key distribution variance across nodes |
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
+| `continuum_ring_leaving_nodes` | Gauge | Nodes currently leaving per gossip: they announced a graceful shutdown and are pushing their keys |
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip. A dead node leaves the ring but stays in the member list, so it counts here until it comes back or this node restarts |
 | `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
 | `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
@@ -209,6 +211,7 @@ rate(continuum_http_request_duration_seconds_sum[1m])
 rate(continuum_block_cache_hits_total[5m]) / (rate(continuum_block_cache_hits_total[5m]) + rate(continuum_block_cache_misses_total[5m]))
 continuum_ring_healthy_nodes
 continuum_ring_suspect_nodes
+continuum_ring_leaving_nodes
 continuum_ring_dead_nodes
 continuum_ring_distribution_variance
 continuum_ring_key_lookups_total
@@ -222,18 +225,28 @@ rate(continuum_gossip_datagrams_dropped_total[5m])
 
 Continuum shuts down gracefully on `SIGINT` or `SIGTERM`. It does these steps in order:
 
-1. Stops accepting new HTTP connections and drains in-flight requests with a 30-second timeout. After this step the node takes no new writes, so the next steps hand off everything it acknowledged. A write that met its quorum may still be waiting on a slower replica, so the node also waits, for at most one replica timeout, until those writes have stored a hint for each replica that failed.
-2. Pushes every local key it replicates on the current ring to the alive nodes that replicate it once this node is gone: its replica set on the ring without this node, which includes the node that takes over this node's slot. See [Data migration](data-migration.md#leave-push-based-migration).
-3. Marks itself as dead in the member list and broadcasts that to all alive peers, not just the usual fanout of 3. It bumps its heartbeat with the dead mark, so peers take the notice over the entry they already hold.
-4. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
-5. Waits for a running compaction to finish, if `DATA_DIR` is set.
-6. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
-7. Closes the paxos acceptor log. With `DATA_DIR` set, it then writes the Merkle tree snapshot (`merkle.json`), so the next clean start skips the full store scan. See [Anti-entropy](antientropy.md#tree-snapshots-on-clean-shutdown).
-8. Stops the gossip transport.
+1. Marks itself `leaving` in the member list, bumps its heartbeat so the entry outranks the one peers hold, and sends it to every alive or leaving peer, not just the usual fanout of 3. Then it waits `LEAVE_NOTICE_WAIT_MS` (default 2 seconds). Coordinators that see the notice send new writes to the next healthy node on the ring, with a hint for the leaving node, as they do for a down node. They still read from the leaving node, because it holds every value it took before the leave. During the wait the node still serves every route, so a request that chose it before the notice arrived still succeeds. Gossip keeps running in both directions until step 4.
+2. Drains. The node now refuses client requests on `/keys`, replica sub-writes (`PUT` and `DELETE /keys/:key` with `X-Proxied-From`), `POST /sync/push` and `POST`/`DELETE /nodes` with 503 `node is leaving the cluster`, and waits up to 30 seconds for those already in flight. It keeps serving replica reads and local scans (`GET` with `X-Proxied-From`), the anti-entropy reads (`GET /sync`, `GET /sync/bucket-keys`, `POST /sync/keys`), the paxos phases, `POST /gossip`, `POST /replicate`, and `GET /health`, `/nodes`, `/stats` and `/metrics`. After this step the node takes no new writes, so the next steps hand off everything it acknowledged. A write that met its quorum may still be waiting on a slower replica, so the node also waits, for at most one replica timeout, until those writes have stored a hint for each replica that failed.
+3. Pushes every local key it replicates on the current ring to the alive nodes that replicate it once this node is gone: its replica set on the ring without this node, which includes the node that takes over this node's slot. See [Data migration](data-migration.md#leave-push-based-migration).
+4. Marks itself as dead in the member list and broadcasts that to all alive or leaving peers, with a heartbeat bump so peers take the notice over the `leaving` entry. Then it waits `LEAVE_NOTICE_WAIT_MS` again, still serving the routes step 2 kept open, so peers stop reading from it before its listener closes. Then it stops its gossip loops.
+5. Closes the HTTP listener and drains the requests still in flight, with a 30-second timeout.
+6. Flushes pending hints to any currently-alive nodes, including hints that requests stored during the drain. Then it closes the hint log, so the hints that remain are on disk for the next start.
+7. Waits for a running compaction to finish, if `DATA_DIR` is set.
+8. Finalizes persistence, if `DATA_DIR` is set. It flushes the memtable to a final SSTable, truncates the WAL segments that the table covers, closes the table readers and WAL, and writes `meta.json` with `last_clean_shutdown = now`.
+9. Closes the paxos acceptor log. With `DATA_DIR` set, it then writes the Merkle tree snapshot (`merkle.json`), so the next clean start skips the full store scan. See [Anti-entropy](antientropy.md#tree-snapshots-on-clean-shutdown).
+10. Stops the gossip transport.
 
-The push in step 2 and the flush in step 4 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
+A node with no peers skips both waits. With peers, a graceful shutdown takes about twice `LEAVE_NOTICE_WAIT_MS` plus the push. Give the process manager enough time before it sends `SIGKILL` (Docker's default is 10 seconds).
 
-Known gap ([#191](https://github.com/colingraydon/Continuum/issues/191)): during the push in step 2 the node already refuses HTTP, but gossip still shows it alive until step 3. Coordinators still count it as a replica, so a request that needs every replica (`consistency=all`, or a quorum equal to the replication factor) fails for the length of the push.
+The push in step 3 and the flush in step 6 are best-effort. If a successor is unreachable, those keys and hints are not retried. Anti-entropy covers the gap.
+
+Why the steps are in this order ([#191](https://github.com/colingraydon/Continuum/issues/191)): before the `leaving` state, the node closed its listener first and stayed `alive` in gossip until its dead notice. Coordinators kept it in every replica set, so a request that needed every replica (`consistency=all`, or a quorum equal to the replication factor) failed for the whole push. Now coordinators write around the node before it stops taking writes, and read from it until it is dead. A request at `consistency=all` or W=RF succeeds throughout a graceful leave: writes go to the next healthy node, or the quorum shrinks to the replicas that are left, as it does for a down node. Reads wait for one more answer per leaving owner, so a read still overlaps both the owner's older writes and the substitute's newer ones. The fault test `TestFault_GracefulLeaveStrictConsistency` and the e2e test `TestProcessGracefulLeaveStrictQuorum` check this.
+
+What the leaving state does not cover:
+
+- The node keeps its seat among the paxos voters until it is dead, and it keeps taking paxos rounds during the push. At RF=1, a CAS commit that lands on the leaving node after its push started is not pushed, so it is lost when the node stops. At RF of 2 or more the other voters hold the commit.
+- Peers buffer a hint for the leaving node for each write they send around it. The hints are delivered if the node comes back, which is what a planned restart wants. If it never comes back, they wait for `HINT_TTL_MS`, as they did before.
+- A node that crashes while it is leaving stays `leaving` until its peers' stale threshold (5 seconds), then goes straight to `dead`. Until then reads that need its answer fail, as they do for a node that crashes while alive.
 
 The downtime gate reads `meta.json` on the next start. A running node also refreshes `last_alive` in `meta.json` once a minute, so the gate measures how long the node was actually down, from the later of `last_alive` and `last_clean_shutdown`. A node that crashes recovers by opening its SSTables and replaying the WAL tail. If it was down longer than `GCTTL` minus a margin of `GCTTL`/24 (23 hours at the default), or `meta.json` is missing entirely, the node discards its local data and re-bootstraps. It does this rather than risk resurrecting tombstones that peers have already purged. See [Persistence](persistence.md#tombstone-gc-safety).
 

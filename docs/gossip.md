@@ -23,14 +23,14 @@ UDP is fire-and-forget, so a gossip message that is lost in transit is not retri
 Each member entry carries:
 - `ID`: the node's identifier
 - `Address`: the node's HTTP address
-- `Status`: `alive`, `suspect`, or `dead`
+- `Status`: `alive`, `suspect`, `leaving`, or `dead`
 - `Incarnation`: the node's epoch, which only the node itself advances. It is the primary precedence key when merging gossip (see [Incarnation Numbers](#incarnation-numbers))
 - `Heartbeat`: a logical counter that the node increments every gossip tick. It breaks ties within an incarnation
 - `UpdatedAt`: the local timestamp of the last accepted update
 - `Weight`: the node's capacity weight for vnode allocation
 - `Bootstrapping`: whether the node is still migrating data on join
 
-The `MemberList` is also the source of the health filter installed on the ring. Before the ring routes to a node, it calls `ml.Get(id)` to check whether that node is alive.
+The `MemberList` is also the source of the health filter installed on the ring. Before the ring routes to a node, it calls `ml.Get(id)` to check whether that node is alive. Suspect, leaving and dead nodes fail the check, so writes go to the next healthy node instead. Reads still ask a leaving owner (see [Replication](replication.md#replica-set-selection-sloppy-quorum)).
 
 ### Membership Lifecycle
 
@@ -49,13 +49,19 @@ The `MemberList` is also the source of the health filter installed on the ring. 
           │                         │
           ▼
         [dead] ──────────── removed from ring
+          ▲
+          │ dead notice, or 5s no heartbeat
+          │
+      [leaving] ◄─────────── graceful shutdown starts (from alive)
 ```
 
 - A node is marked alive when it sends its first gossip message, or when a peer reports it alive with a superseding `(incarnation, heartbeat)`
 - If no heartbeat update arrives within 5 seconds, a node transitions to suspect
 - If a node remains suspect for another 5 seconds, it transitions to dead. It is removed from the ring and stops receiving coordinator-role traffic
 - Recovery is automatic. A dead or suspect node that gossips again supersedes its stale entry once its `(incarnation, heartbeat)` outranks it. A crash-restarted node whose heartbeat reset to zero relies on its incarnation for this (see [Incarnation Numbers](#incarnation-numbers))
-- A node that shuts down gracefully skips the ladder. It marks itself dead, bumps its heartbeat so the dead entry outranks the one peers already hold, and sends it to every alive peer. From then on it does not refute its own dead entry
+- A node that shuts down gracefully skips the ladder. First it marks itself `leaving`, bumps its heartbeat so the entry outranks the one peers already hold, and sends it to every alive or leaving peer. It keeps gossiping while it pushes its keys, and peers keep gossiping to it (`selectPeers` picks alive and leaving members). Then it marks itself dead the same way. From the leaving notice on it does not refute its own entry. See [Operations](operations.md#shutdown) for every shutdown step
+- A leaving member that goes quiet for 5 seconds goes straight to dead, without the suspect step: it already said it was going
+- Only the node itself can set or clear `leaving`. Re-registering a leaving member with `POST /nodes` leaves its entry as it is. A restarted node whose peers still hold it as leaving refutes that like a suspect or dead claim, with a new incarnation
 
 > **Failure Mode: Network Partition**
 >
@@ -100,7 +106,9 @@ This exists to fix crash-rejoin. A restarted node's heartbeat resets to zero, bu
 The node learns its correct epoch two ways:
 
 - **Persistence** is the primary way when `DATA_DIR` is set. The incarnation is stored on disk, Cassandra-generation style. On restart the node loads the last value, advances past it, and installs it before gossiping. So its very first gossip already dominates any stale entry, with no peer round trip. A refutation-driven advance at runtime is persisted through the same store before it propagates. The write is atomic (temp + fsync + rename) and monotonic. A missing or corrupt file is treated as a fresh start (epoch 0), which falls back to refutation.
-- **Refutation** is the fallback, and it is always available. When the node receives gossip carrying its own entry, it advances its incarnation just past the stale value and keeps asserting `alive`. That entry is either a stale higher incarnation that peers remember, or a suspect/dead claim at its current incarnation. Its next gossip round then supersedes the stale entry everywhere within a round or two. An `alive` echo at the node's current incarnation is ignored, so the incarnation does not grow without bound in steady state. If the node's own entry was marked dead locally, refuting also sets it back to `alive`. The one exception is a node that announced a graceful shutdown: it does not refute at all.
+- **Refutation** is the fallback, and it is always available. When the node receives gossip carrying its own entry, it advances its incarnation just past the stale value and keeps asserting `alive`. That entry is either a stale higher incarnation that peers remember, or a suspect/dead claim at its current incarnation. Its next gossip round then supersedes the stale entry everywhere within a round or two. An `alive` echo at the node's current incarnation is ignored, so the incarnation does not grow without bound in steady state. If the node's own entry was marked dead locally, refuting also sets it back to `alive`. The one exception is a node that announced a graceful shutdown (its `leaving` notice, then its dead notice): it does not refute at all.
+
+When two views of a member have the same `(incarnation, heartbeat)`, status decides only if the `leaving` state is involved. `leaving` beats `alive` and `suspect`, and `dead` beats `leaving`. So a leaving node never goes back to alive at the same version, and a dead verdict on a leaving node that went quiet spreads. Between `alive`, `suspect` and `dead` the old rule holds: a local suspect or dead verdict at the same version does not spread. The node's own notices always bump the heartbeat, so they win by version, not by this tie-break.
 
 Refutation only fires when the node *receives* gossip about itself. That is why the [seed bootstrap reply](#seed-nodes) is part of the same fix. It guarantees that a rejoining node gets that inbound message even after peers have buried it. Persistence removes the dependency entirely for the common case. A node with `DATA_DIR` never needs a peer to remember it in order to reclaim a fresh epoch. Without `DATA_DIR`, the node runs in refutation-only mode and behaves as before.
 
@@ -108,7 +116,7 @@ Refutation only fires when the node *receives* gossip about itself. That is why 
 
 The UDP transport counts the datagrams it sends and receives in `continuum_gossip_datagrams_sent_total` and `continuum_gossip_datagrams_received_total`. `continuum_gossip_datagrams_dropped_total` counts received datagrams it discards, by `reason`: `auth` (no valid HMAC tag), `parse` (not a gossip message), `too_large` (filled the 65,536-byte receive buffer, so it was truncated), or `queue_full` (the receive queue was full). A steady `auth` count usually means a node with the wrong `GOSSIP_KEY`.
 
-The member list counts failure-detector transitions: `continuum_gossip_suspicions_total` (alive to suspect) and `continuum_gossip_suspect_to_dead_total` (suspect to dead). `continuum_gossip_refutations_total` counts the times this node advanced its incarnation to refute gossip about itself. Many suspicions followed by refutations on the other side, with few deaths, point to a stale threshold that is too tight for the network. The member counts by status are the `continuum_ring_healthy_nodes`, `continuum_ring_suspect_nodes` and `continuum_ring_dead_nodes` gauges. See [Operations](operations.md#prometheus-metrics).
+The member list counts failure-detector transitions: `continuum_gossip_suspicions_total` (alive to suspect) and `continuum_gossip_suspect_to_dead_total` (suspect to dead). `continuum_gossip_refutations_total` counts the times this node advanced its incarnation to refute gossip about itself. Many suspicions followed by refutations on the other side, with few deaths, point to a stale threshold that is too tight for the network. The member counts by status are the `continuum_ring_healthy_nodes`, `continuum_ring_suspect_nodes`, `continuum_ring_leaving_nodes` and `continuum_ring_dead_nodes` gauges. See [Operations](operations.md#prometheus-metrics).
 
 ## Design Decisions
 
@@ -124,7 +132,7 @@ The tradeoff is that lost gossip messages mean membership updates take slightly 
 
 The choice is last-write-wins, ordered first by incarnation and then by a monotonically increasing heartbeat counter.
 
-Membership state is simple: alive, suspect, or dead. The most recent observation of a node's liveness is always the correct one. Vector clocks track concurrent writes to shared values. But membership state is not a shared mutable value. It is an observation, and the most recent observation wins. The `(incarnation, heartbeat)` pair provides a total order over observations of the same node with no coordination.
+Membership state is simple: alive, suspect, leaving, or dead. The most recent observation of a node's liveness is always the correct one. Vector clocks track concurrent writes to shared values. But membership state is not a shared mutable value. It is an observation, and the most recent observation wins. The `(incarnation, heartbeat)` pair provides a total order over observations of the same node with no coordination.
 
 Heartbeat alone is not enough. A crashed and restarted node starts its heartbeat from 0, and gossip still holds the high pre-crash heartbeat. So under a heartbeat-only rule, the restarted node is ignored until its counter climbs back past the stale value (hundreds of seconds). The node advances its incarnation number via refutation on restart, and the new incarnation supersedes the stale entry immediately. See [Incarnation Numbers](#incarnation-numbers).
 
