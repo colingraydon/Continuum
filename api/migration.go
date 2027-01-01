@@ -121,9 +121,9 @@ func (h *Handler) pullRangeFromAll(before *ring.Ring, vr ring.VnodeRange) bool {
 
 // applyEntries merges a map of key→siblings into the local store using the
 // standard vector clock path, skipping empty keys (see applyPeerEntries).
-// Used during bootstrap bucket pulls.
-func (h *Handler) applyEntries(entries map[string][]SyncSibling) {
-	h.applyPeerEntries("migration", entries)
+// Used during bootstrap bucket pulls. It returns the first store error.
+func (h *Handler) applyEntries(entries map[string][]SyncSibling) error {
+	return h.applyPeerEntries("migration", entries)
 }
 
 // pullVnodeRange fetches all keys in the vnode range ending at vnodeHash from
@@ -143,7 +143,11 @@ func (h *Handler) pullVnodeRange(srcAddr, srcDC string, vnodeHash uint32) error 
 		if err != nil {
 			return fmt.Errorf("bucket %d entries: %w", b, err)
 		}
-		h.applyEntries(entries)
+		// A range whose entries did not all land is not pulled: the caller
+		// retries it, and the source keeps its copy until it is.
+		if err := h.applyEntries(entries); err != nil {
+			return fmt.Errorf("bucket %d apply: %w", b, err)
+		}
 	}
 	return nil
 }

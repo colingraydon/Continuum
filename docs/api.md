@@ -281,7 +281,7 @@ Content-Type: application/json
 
 {"entries": {"user:123": [{"value": "alice", "clocks": {"node1": 1}}]}}
 ```
-Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path. A tombstone with `tomb_at` keeps that original age, and one without it ages from the time it is applied. An entry with an empty key is skipped and logged, and the rest of the batch still applies.
+Applies a batch of entries to the local store. The replica merges each entry through the standard vector clock conflict resolution path. A tombstone with `tomb_at` keeps that original age, and one without it ages from the time it is applied. An entry with an empty key is skipped and logged, and the rest of the batch still applies. Returns 204 when every entry applied. If the local store rejects an entry (for example, the disk is full), the node still tries the rest of the batch and then returns **503**, so the sender knows the batch did not land.
 
 ### Hinted Handoff
 
