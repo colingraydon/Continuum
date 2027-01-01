@@ -79,7 +79,7 @@ The gossip loop runs at a 1-second interval. Each node increments its own heartb
 
 The receive loop handles incoming gossip messages. For each member in the incoming list, it accepts the update only if its `(incarnation, heartbeat)` supersedes what is known locally. Incarnation dominates, and heartbeat breaks ties within the same incarnation. This prevents stale gossip from reverting newer state, while still letting a crash-restarted node reclaim its identity (see [Incarnation Numbers](#incarnation-numbers)).
 
-The stale loop runs at a 1-second interval. It checks the `UpdatedAt` timestamp of every non-self member. Members not heard from in 5 seconds transition alive → suspect → dead.
+The stale loop runs at a 1-second interval. It checks the `UpdatedAt` timestamp of every non-self member. Members not heard from in 5 seconds transition alive → suspect → dead. The loop decides from a snapshot of the list, so before each step it checks the member again under the list's lock. If a merge changed the member after the snapshot (a new heartbeat, incarnation or status), the step does not apply. Without that check, a node that had just heartbeated could still be marked suspect or dead, taken off the ring and sent hints until its next gossip round.
 
 ### Bootstrapping State
 
