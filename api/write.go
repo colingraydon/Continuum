@@ -56,6 +56,9 @@ type keyWrite struct {
 	value   string
 	deleted bool
 	errMsg  string
+	// tombAt is the original write time (Unix nanoseconds) of a tombstone
+	// being copied by read repair or hint replay; 0 for a new delete.
+	tombAt int64
 }
 
 // coordinateWrite is the shared coordinator write path behind PutKey and
@@ -212,7 +215,7 @@ func (h *Handler) DeleteKey(w http.ResponseWriter, req *http.Request) {
 
 	// Replica delete: store tombstone as-is without fan-out.
 	if req.Header.Get(headerXProxiedFrom) != "" {
-		if err := h.store.Delete(key, incoming); err != nil {
+		if err := h.store.DeleteWithAge(key, incoming, tombTime(body.TombAt)); err != nil {
 			http.Error(w, "store delete failed", http.StatusServiceUnavailable)
 			return
 		}
@@ -234,7 +237,7 @@ func (h *Handler) DeleteKey(w http.ResponseWriter, req *http.Request) {
 func (h *Handler) replicateWriteToSync(address, dc, key string, wr keyWrite, clocks map[string]uint64) error {
 	method, payload := http.MethodPut, any(PutKeyRequest{Value: wr.value, Clocks: clocks})
 	if wr.deleted {
-		method, payload = http.MethodDelete, any(DeleteKeyRequest{Clocks: clocks})
+		method, payload = http.MethodDelete, any(DeleteKeyRequest{Clocks: clocks, TombAt: wr.tombAt})
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -262,7 +265,9 @@ func (h *Handler) replicateToSync(address, dc, key, value string, clocks map[str
 	return h.replicateWriteToSync(address, dc, key, keyWrite{value: value}, clocks)
 }
 
-// replicateDeleteToSync sends a replica tombstone to addr: see replicateWriteToSync.
-func (h *Handler) replicateDeleteToSync(address, dc, key string, clocks map[string]uint64) error {
-	return h.replicateWriteToSync(address, dc, key, keyWrite{deleted: true}, clocks)
+// replicateDeleteToSync sends a replica tombstone to addr: see
+// replicateWriteToSync. tombAt is the tombstone's original write time (Unix
+// nanoseconds) when it is a copy of an existing one, or 0.
+func (h *Handler) replicateDeleteToSync(address, dc, key string, clocks map[string]uint64, tombAt int64) error {
+	return h.replicateWriteToSync(address, dc, key, keyWrite{deleted: true, tombAt: tombAt}, clocks)
 }

@@ -31,11 +31,26 @@ func entryToResponse(id, status string, entry store.Entry) NodeResponse {
 	return r
 }
 
-// mergeCandidate is an intermediate type used during sibling merging.
+// localEntryResponse is entryToResponse for this node's own copy of key. A
+// lone tombstone also carries its original write time (TombAt) for read
+// repair.
+func (h *Handler) localEntryResponse(key string, entry store.Entry) NodeResponse {
+	r := entryToResponse(h.selfID, h.nodeStatus(h.selfID), entry)
+	if r.Deleted {
+		if at, ok, err := h.store.TombstoneAge(key); err == nil && ok {
+			r.TombAt = at.UnixNano()
+		}
+	}
+	return r
+}
+
+// mergeCandidate is an intermediate type used during sibling merging. tombAt
+// is a lone tombstone's original write time, 0 when unknown.
 type mergeCandidate struct {
 	value   string
 	clocks  map[string]uint64
 	deleted bool
+	tombAt  int64
 }
 
 func collectCandidates(responses []NodeResponse) []mergeCandidate {
@@ -43,10 +58,10 @@ func collectCandidates(responses []NodeResponse) []mergeCandidate {
 	for _, r := range responses {
 		if len(r.Siblings) > 0 {
 			for _, s := range r.Siblings {
-				all = append(all, mergeCandidate{s.Value, s.Clocks, s.Deleted})
+				all = append(all, mergeCandidate{s.Value, s.Clocks, s.Deleted, 0})
 			}
 		} else if r.Value != "" || r.Deleted {
-			all = append(all, mergeCandidate{r.Value, r.Clocks, r.Deleted})
+			all = append(all, mergeCandidate{r.Value, r.Clocks, r.Deleted, r.TombAt})
 		}
 	}
 	return all
@@ -64,13 +79,22 @@ func isCandidateDominated(i int, cv store.VectorClockVersion, all []mergeCandida
 	return false
 }
 
-func isCandidateDuplicate(cv store.VectorClockVersion, survivors []mergeCandidate) bool {
-	for _, s := range survivors {
+// duplicateIndex returns the index of the survivor with clock cv, or -1.
+func duplicateIndex(cv store.VectorClockVersion, survivors []mergeCandidate) int {
+	for i, s := range survivors {
 		if cv.Equal(store.VectorClockVersion{Clocks: s.clocks}) {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+// olderTombAt returns the older of two tomb_at values, ignoring 0 (unknown).
+func olderTombAt(a, b int64) int64 {
+	if a == 0 || (b != 0 && b < a) {
+		return b
+	}
+	return a
 }
 
 // mergeResponses merges sibling sets from multiple replica responses into the
@@ -91,14 +115,18 @@ func mergeResponses(responses []NodeResponse) []SiblingResponse {
 		if isCandidateDominated(i, cv, all) {
 			continue
 		}
-		if !isCandidateDuplicate(cv, survivors) {
+		// The same tombstone from several replicas keeps the oldest age, so
+		// repair never makes a copy younger than one that already exists.
+		if d := duplicateIndex(cv, survivors); d >= 0 {
+			survivors[d].tombAt = olderTombAt(survivors[d].tombAt, c.tombAt)
+		} else {
 			survivors = append(survivors, c)
 		}
 	}
 
 	out := make([]SiblingResponse, len(survivors))
 	for i, s := range survivors {
-		out[i] = SiblingResponse{Value: s.value, Clocks: s.clocks, Deleted: s.deleted}
+		out[i] = SiblingResponse{Value: s.value, Clocks: s.clocks, Deleted: s.deleted, TombAt: s.tombAt}
 	}
 	return out
 }
@@ -156,7 +184,7 @@ func (h *Handler) repairSurvivor(key, nodeID, addr string, s SiblingResponse) {
 	if nodeID == h.selfID {
 		var err error
 		if s.Deleted {
-			err = h.store.Delete(key, v)
+			err = h.store.DeleteWithAge(key, v, tombTime(s.TombAt))
 		} else {
 			err = h.store.Put(key, s.Value, v)
 		}
@@ -168,7 +196,7 @@ func (h *Handler) repairSurvivor(key, nodeID, addr string, s SiblingResponse) {
 	var err error
 	dc := h.ring.NodeDC(nodeID)
 	if s.Deleted {
-		err = h.replicateDeleteToSync(addr, dc, key, s.Clocks)
+		err = h.replicateDeleteToSync(addr, dc, key, s.Clocks, s.TombAt)
 	} else {
 		err = h.replicateToSync(addr, dc, key, s.Value, s.Clocks)
 	}

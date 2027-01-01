@@ -21,7 +21,7 @@ func (h *Handler) handleReplicaRead(w http.ResponseWriter, key string) {
 		return
 	}
 	if ok {
-		resp = entryToResponse(h.selfID, h.nodeStatus(h.selfID), entry)
+		resp = h.localEntryResponse(key, entry)
 	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
@@ -65,7 +65,7 @@ func (h *Handler) readNode(node *ring.Node, key string) readResult {
 	}
 	r := NodeResponse{ID: h.selfID, Status: h.nodeStatus(h.selfID)}
 	if ok {
-		r = entryToResponse(h.selfID, h.nodeStatus(h.selfID), entry)
+		r = h.localEntryResponse(key, entry)
 	}
 	return readResult{nodeID: node.ID, resp: r}
 }

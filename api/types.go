@@ -22,6 +22,11 @@ type SiblingResponse struct {
 	Value   string            `json:"value,omitempty"`
 	Clocks  map[string]uint64 `json:"clocks"`
 	Deleted bool              `json:"deleted,omitempty"`
+	// TombAt is the original write time (Unix nanoseconds) of a tombstone
+	// that was a replica's lone sibling, carried from the replica read to
+	// read repair so the repaired copy keeps its GC window. Internal only:
+	// never sent to clients.
+	TombAt int64 `json:"-"`
 }
 
 type NodeResponse struct {
@@ -32,6 +37,10 @@ type NodeResponse struct {
 	Siblings []SiblingResponse `json:"siblings,omitempty"`
 	Clocks   map[string]uint64 `json:"clocks,omitempty"`
 	Deleted  bool              `json:"deleted,omitempty"`
+	// TombAt is set on a replica read of a lone tombstone: the time the
+	// tombstone was first written (Unix nanoseconds). Read repair sends it
+	// on to the replicas it repairs.
+	TombAt int64 `json:"tomb_at,omitempty"`
 	// GossipAddress and Self are set only by GET /nodes: the UDP address the
 	// node receives gossip on, when known, and whether the entry is the node
 	// serving the request. A seed joiner reads both to find its seed's gossip
@@ -61,6 +70,11 @@ type GossipRequest struct {
 
 type DeleteKeyRequest struct {
 	Clocks map[string]uint64 `json:"clocks,omitempty"`
+	// TombAt is set only on a replica sub-delete that copies an existing
+	// tombstone (read repair, hint replay): its original write time in Unix
+	// nanoseconds, so the replica keeps that GC window. The coordinator path
+	// ignores it.
+	TombAt int64 `json:"tomb_at,omitempty"`
 }
 
 // SyncStateResponse is returned by GET /sync. Root is a hash of all bucket
@@ -89,11 +103,23 @@ type SyncSibling struct {
 
 // TombTime decodes TombAt. An omitted field gives the zero time, which
 // store.DeleteWithAge treats as "now".
-func (s SyncSibling) TombTime() time.Time {
-	if s.TombAt == 0 {
+func (s SyncSibling) TombTime() time.Time { return tombTime(s.TombAt) }
+
+// tombTime decodes a tomb_at field: Unix nanoseconds, with 0 (omitted) as the
+// zero time, which store.DeleteWithAge treats as "now".
+func tombTime(ns int64) time.Time {
+	if ns == 0 {
 		return time.Time{}
 	}
-	return time.Unix(0, s.TombAt)
+	return time.Unix(0, ns)
+}
+
+// tombNanos encodes t as a tomb_at field; the zero time gives 0 (omitted).
+func tombNanos(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
 }
 
 type SyncKeysResponse struct {
