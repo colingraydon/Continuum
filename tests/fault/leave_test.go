@@ -21,8 +21,6 @@ type strictLoad struct {
 	writers []*node // coordinator for PUTs, by worker
 	readers []*node // coordinator for GETs, by worker
 	keys    int
-	// values makes a read fail unless it returns the value just written.
-	values bool
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -32,8 +30,8 @@ type strictLoad struct {
 	failures []string
 }
 
-func newStrictLoad(c *cluster, survivors []*node, workers, keys int, values bool) *strictLoad {
-	l := &strictLoad{c: c, keys: keys, values: values, stop: make(chan struct{})}
+func newStrictLoad(c *cluster, survivors []*node, workers, keys int) *strictLoad {
+	l := &strictLoad{c: c, keys: keys, stop: make(chan struct{})}
 	for i := 0; i < workers; i++ {
 		l.writers = append(l.writers, survivors[i%len(survivors)])
 		l.readers = append(l.readers, survivors[(i+1)%len(survivors)])
@@ -71,7 +69,7 @@ func (l *strictLoad) step(w int, key, value string) string {
 	switch {
 	case err != nil || code != http.StatusOK:
 		return fmt.Sprintf("GET %s via %s: code=%d err=%v", key, l.readers[w].id, code, err)
-	case l.values && (len(nr.Siblings) > 0 || nr.Value != value):
+	case len(nr.Siblings) > 0 || nr.Value != value:
 		return fmt.Sprintf("GET %s via %s: value=%q siblings=%d, want %q", key, l.readers[w].id, nr.Value, len(nr.Siblings), value)
 	}
 	return ""
@@ -130,24 +128,18 @@ func TestFault_GracefulLeaveStrictConsistency(t *testing.T) {
 		name  string
 		nodes int
 		rf    int
-		// values checks each read returns the value just written. Off at
-		// RF=1: a coordinator outside a key's replica set counts its own
-		// local copy as an ack, so at RF=1 a PUT can return before the one
-		// replica has the value, and the read-back races it with or without
-		// a leave.
-		values bool
 	}{
-		{"rf3-of-3", 3, 3, true},  // no substitute: "all" shrinks to the two survivors
-		{"rf3-of-4", 4, 3, true},  // writes move to the next node on the ring
-		{"rf1-of-3", 3, 1, false}, // the leaving node's keys have no other copy until the push
+		{"rf3-of-3", 3, 3}, // no substitute: "all" shrinks to the two survivors
+		{"rf3-of-4", 4, 3}, // writes move to the next node on the ring
+		{"rf1-of-3", 3, 1}, // the leaving node's keys have no other copy until the push
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runGracefulLeave(t, clusterConfig{nodes: tc.nodes, replicationFactor: tc.rf, syncIntervalMS: 600_000}, tc.values)
+			runGracefulLeave(t, clusterConfig{nodes: tc.nodes, replicationFactor: tc.rf, syncIntervalMS: 600_000})
 		})
 	}
 }
 
-func runGracefulLeave(t *testing.T, cfg clusterConfig, values bool) {
+func runGracefulLeave(t *testing.T, cfg clusterConfig) {
 	c := newCluster(t, cfg)
 	leaving := c.nodes[len(c.nodes)-1]
 	survivors := c.nodes[:len(c.nodes)-1]
@@ -158,7 +150,7 @@ func runGracefulLeave(t *testing.T, cfg clusterConfig, values bool) {
 		c.putReplica(leaving, fmt.Sprintf("bulk-%05d", i), "bulk", map[string]uint64{"seeder": uint64(i + 1)})
 	}
 
-	load := newStrictLoad(c, survivors, 6, 40, values)
+	load := newStrictLoad(c, survivors, 6, 40)
 	load.run()
 	time.Sleep(time.Second)
 
