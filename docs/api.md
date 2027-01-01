@@ -196,6 +196,8 @@ GET /health
   "persistent": true
 }
 ```
+`healthy_nodes`, `suspect_nodes` and `dead_nodes` count gossip members by status, this node included. A dead node is taken off the ring but stays in the member list, so it counts in `dead_nodes` until it comes back or this node restarts. `/stats` counts the same way.
+
 `persistent` is `false` on a node started without `DATA_DIR`. That node holds its data in memory only and loses it when the process exits.
 
 **Ring and membership stats**
@@ -297,7 +299,7 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_ring_distribution_variance` | Gauge | Key distribution variance across nodes |
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
-| `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip |
+| `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip, counted until they come back or this node restarts |
 | `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
 | `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
 | `continuum_antientropy_vnode_syncs_total` | Counter | Anti-entropy vnode comparisons with a replica, by `result`: `in_sync` (Merkle roots matched), `repaired` (divergent buckets reconciled), `failed` (retried on a later round) |
