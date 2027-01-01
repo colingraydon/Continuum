@@ -86,7 +86,8 @@ its options, such as `withSelf`, `withQuorum` and `withStore`, rather than a new
 `TestMain` compiles the actual binary once. Then scenarios spawn real
 processes with real config env vars and talk to them over real sockets. This
 layer covers what only a process boundary can prove: graceful shutdown on
-SIGTERM, persistence across restart, WAL-only crash recovery, the downtime
+SIGTERM (including a graceful leave at W=R=RF that must not fail a request and
+must show the node as `leaving`, then `dead`), persistence across restart, WAL-only crash recovery, the downtime
 gate, and hinted handoff between separately-started processes.
 
 ## Layer 5: fault injection (`tests/fault`, build tag `fault`)

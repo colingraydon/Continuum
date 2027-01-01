@@ -81,6 +81,7 @@ checker verifies that the history is per-key linearizable. See
 | `AsymmetricPartitionHeals` | inbound blackhole 14s | Both sides keep writing; membership self-heals; siblings from the split merge everywhere |
 | `HintLogSurvivesCoordinatorCrash` | blackhole replica, SIGKILL coordinator, restart past the GC window | Persistent hint log replays after crash and repairs the replica with anti-entropy disabled |
 | `DecommissionPushesKeysToSuccessors` | SIGTERM | Push-on-leave moves solely-held keys to successors, no anti-entropy needed |
+| `GracefulLeaveStrictConsistency` | SIGTERM under `consistency=all` load; subtests RF=3 of 3, RF=3 of 4, RF=1 of 3 | No strict write or read fails while a node leaves: the `leaving` notice moves writes to the next node before the drain, and reads still reach the leaving node until it is dead. RF=3 subtests also check each read returns the value just written. Regression test for #191, which failed every subtest before the `leaving` state |
 | `QuorumLossThenClampedAvailability` | SIGKILL 2 of 3 | Writes 503 while gossip still believes the dead nodes alive, then resume once the healthy set shrinks (suspect verdict) |
 | `GossipPacketLossStability` | 40% gossip drop | No false death verdicts; data path unaffected |
 | `PeriodicHintDeliveryAcrossAsymmetricPartition` | inbound HTTP blackhole, gossip up, AE off | Periodic sweep delivers buffered hints with no dead→alive edge and no coordinator restart; failed sweeps re-buffer |

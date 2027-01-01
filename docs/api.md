@@ -10,6 +10,8 @@ The API also owns two non-trivial behaviors that do not fit cleanly in a single 
 
 Every endpoint that takes a JSON body reads at most `MAX_BODY_BYTES` (8 MiB by default) from a client. Node-to-node bodies (replica sub-writes, the paxos phases, `/sync/keys` and `/sync/push`) get `MAX_INTERNAL_BODY_BYTES` (256 MiB). A larger body gets **413** before it is fully read. A body that is not valid JSON gets 400. See [Operations](operations.md) for both settings.
 
+A node in a graceful shutdown answers **503** `node is leaving the cluster` once it has drained: to client key requests and scans, replica sub-writes, `POST /sync/push`, and `POST`/`DELETE /nodes`. It keeps serving replica reads, anti-entropy reads, the paxos phases and the status routes until its listener closes. Peers have routed writes around it by then. A client that gets this 503 should retry on another node. See [Operations](operations.md#shutdown).
+
 If the node has `API_TOKEN` set, every request except `GET /health` and `GET /metrics` needs `Authorization: Bearer <token>`. Without it, the node answers **401** with a `WWW-Authenticate: Bearer` header. See [Security](security.md#api-token).
 
 ## Internal Headers and Endpoints
@@ -155,13 +157,14 @@ DELETE /nodes/:id
 ```
 Marks the node as dead in this node's member list and removes it from this node's ring. Returns 400 if `:id` is the ID of the node serving the request.
 
-The removal is local and lasts only until newer gossip about the node arrives. Use it to clear a node that is already down. A node that is still running sends a newer heartbeat within a gossip round, and that heartbeat brings it back to `alive` and onto the ring. To take a running node out of the cluster, shut it down. A graceful shutdown tells every peer that the node is dead.
+The removal is local and lasts only until newer gossip about the node arrives. Use it to clear a node that is already down. A node that is still running sends a newer heartbeat within a gossip round, and that heartbeat brings it back to `alive` and onto the ring. To take a running node out of the cluster, shut it down. A graceful shutdown tells every peer that the node is leaving, and later that it is dead.
 
 **List all nodes**
 ```
 GET /nodes
+GET /nodes?all=true
 ```
-Returns all known members with their current gossip status.
+Returns the members on this node's ring with their current gossip status: `alive`, `suspect`, or `leaving`. A dead member leaves the ring, so it drops off this list. With `?all=true` the list also has every member gossip knows that is off the ring, such as a dead one. A graceful shutdown shows there as `leaving`, then `dead`.
 ```json
 [
   {"id": "node1", "address": "10.0.0.1:8080", "status": "alive", "gossip_address": "10.0.0.1:8081", "self": true},
@@ -191,12 +194,15 @@ GET /health
   "total_nodes": 3,
   "healthy_nodes": 3,
   "suspect_nodes": 0,
+  "leaving_nodes": 0,
   "dead_nodes": 0,
   "uptime": "4h32m10s",
   "persistent": true
 }
 ```
-`healthy_nodes`, `suspect_nodes` and `dead_nodes` count gossip members by status, this node included. A dead node is taken off the ring but stays in the member list, so it counts in `dead_nodes` until it comes back or this node restarts. `/stats` counts the same way.
+`status` is `ok`, or `leaving` once the node has started a graceful shutdown (see [Operations](operations.md#shutdown)). The response stays 200 while the node is leaving.
+
+`healthy_nodes`, `suspect_nodes`, `leaving_nodes` and `dead_nodes` count gossip members by status, this node included. A leaving node announced a graceful shutdown and is pushing its keys. A dead node is taken off the ring but stays in the member list, so it counts in `dead_nodes` until it comes back or this node restarts. `/stats` counts the same way.
 
 `persistent` is `false` on a node started without `DATA_DIR`. That node holds its data in memory only and loses it when the process exits.
 
@@ -210,6 +216,7 @@ GET /stats
   "total_vnodes": 450,
   "healthy_nodes": 2,
   "suspect_nodes": 1,
+  "leaving_nodes": 0,
   "dead_nodes": 0,
   "distribution": [
     {
@@ -299,6 +306,7 @@ Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the
 | `continuum_ring_distribution_variance` | Gauge | Key distribution variance across nodes |
 | `continuum_ring_healthy_nodes` | Gauge | Nodes currently alive per gossip |
 | `continuum_ring_suspect_nodes` | Gauge | Nodes currently suspect per gossip |
+| `continuum_ring_leaving_nodes` | Gauge | Nodes currently leaving per gossip: they announced a graceful shutdown and are pushing their keys |
 | `continuum_ring_dead_nodes` | Gauge | Nodes currently dead per gossip, counted until they come back or this node restarts |
 | `continuum_hints_pending` | Gauge | Hints buffered per target node (`node` label), awaiting delivery |
 | `continuum_hints_lost_total` | Counter | Hints per target node dropped undelivered (cap eviction or TTL expiry). Those writes reach that replica only through anti-entropy |
