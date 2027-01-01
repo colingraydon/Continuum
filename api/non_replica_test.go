@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/internal/store"
 )
 
 // switchablePeer is a replica served over HTTP that a test can take down:
@@ -65,7 +67,7 @@ func keyNotOwnedBy(t *testing.T, h *Handler, id string) string {
 	t.Helper()
 	for i := 0; i < 1000; i++ {
 		k := fmt.Sprintf("nr-%d", i)
-		if !nodeInList(h.ring.GetReplicationNodes(k, h.replicationFactor), id) {
+		if !containsNode(h.ring.GetReplicationNodes(k, h.replicationFactor), id) {
 			return k
 		}
 	}
@@ -178,5 +180,54 @@ func TestNextClockCounter_MonotonicAboveFloorAndWallTime(t *testing.T) {
 	}
 	if d := h.nextClockCounter(0); d <= floor || d >= 1<<53 {
 		t.Errorf("after a floor: got %d, want > %d and < 2^53", d, floor)
+	}
+}
+
+// TestNonReplicaCoordinator_KeepsNoLocalCopy covers #202: a coordinator
+// outside the replica set must not keep a copy. Deletes go to replicas only,
+// so such a copy outlives the tombstone's GC and comes back in a scan.
+func TestNonReplicaCoordinator_KeepsNoLocalCopy(t *testing.T) {
+	c := newNonReplicaCluster(t, 2, 2)
+	if code := c.put(t, "v1"); code != http.StatusNoContent {
+		t.Fatalf("put: %d", code)
+	}
+	if _, ok, _ := c.coord.store.Get(c.key); ok {
+		t.Error("coordinator outside the replica set kept a local copy")
+	}
+
+	// The key is deleted and its tombstone collected on every replica.
+	for id, p := range c.peers {
+		if err := p.h.store.Evict(c.key); err != nil {
+			t.Fatalf("evict on %s: %v", id, err)
+		}
+	}
+
+	rec, resp := doScan(t, c.coord, "prefix=nr-", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scan: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, it := range resp.Items {
+		if it.Key == c.key {
+			t.Errorf("deleted key %s resurrected in scan: %+v", c.key, it)
+		}
+	}
+}
+
+// TestPushKeysToSuccessors_SkipsKeysThisNodeDoesNotOwn is the #202 backstop:
+// a leaving node pushes only keys it replicates on the current ring. A stale
+// copy of a key it does not own must not travel to the key's replicas, where
+// it would come back after its tombstone is collected.
+func TestPushKeysToSuccessors_SkipsKeysThisNodeDoesNotOwn(t *testing.T) {
+	c := newNonReplicaCluster(t, 2, 2)
+	if err := c.coord.store.Put(c.key, "stale", store.VectorClockVersion{Clocks: map[string]uint64{"self": 1}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	c.coord.PushKeysToSuccessors()
+
+	for id := range c.peers {
+		if got := c.values(t, id); len(got) != 0 {
+			t.Errorf("leave push sent non-owned key to %s: %v", id, got)
+		}
 	}
 }

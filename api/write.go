@@ -97,39 +97,7 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 		return
 	}
 
-	// Bootstrap clock from the current local entry if the client didn't
-	// provide one, so a blind overwrite dominates the existing value rather
-	// than equaling it (an equal clock would be dropped as an idempotent
-	// write). When the client did provide one, still raise this
-	// coordinator's own counter to its local high-water mark first: a
-	// client retrying from a stale base through the same coordinator would
-	// otherwise mint the exact version of the earlier attempt for a
-	// different value — replicas holding the first write drop the second as
-	// idempotent while the rest apply it, a divergence anti-entropy can
-	// never repair. Raising only the self component keeps sibling
-	// semantics: writes racing through different coordinators still
-	// surface as siblings.
-	if len(incoming.Clocks) == 0 {
-		incoming.Clocks = h.bootstrapClock(key)
-	} else {
-		h.raiseSelfCounter(key, incoming.Clocks)
-	}
-
-	// Primary write: increment self's counter and apply locally.
-	version := incoming.Increment(h.selfID)
-	// A coordinator that does not own the key has no local copy to prove
-	// which counters it already minted for it: it never kept one, or evicted
-	// it after a ring change. Its counter comes from a node-wide monotonic
-	// source instead, so a blind write can never reissue the clock of an
-	// earlier write that replicas would drop this one as a duplicate of
-	// (#200).
-	if !containsNode(h.ring.GetReplicationNodes(key, h.replicationFactor), h.selfID) {
-		version.Clocks[h.selfID] = h.nextClockCounter(version.Clocks[h.selfID])
-	}
-	if err := h.applyLocalWrite(key, wr, version); err != nil {
-		http.Error(w, wr.errMsg, http.StatusServiceUnavailable)
-		return
-	}
+	version := h.mintVersion(key, incoming)
 
 	// Sloppy quorum: fan out to the first RF *healthy* nodes on the ring and
 	// wait for W acks. Unhealthy replicas are skipped in favor of the next
@@ -138,6 +106,18 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 	// fan-out happens even when self's ack already satisfies quorum (W=1) so
 	// replicas still receive the write without waiting on anti-entropy.
 	nodes, skipped := h.ring.GetHealthyReplicationNodes(key, h.replicationFactor)
+
+	// Apply locally only when self is one of those replicas. A coordinator
+	// outside the replica set must keep no copy: deletes and later writes go
+	// to the replicas alone, so its copy would go stale, outlive the
+	// tombstone's GC, and come back in scans and in its leave push (#202).
+	if containsNode(nodes, h.selfID) {
+		if err := h.applyLocalWrite(key, wr, version); err != nil {
+			http.Error(w, wr.errMsg, http.StatusServiceUnavailable)
+			return
+		}
+	}
+
 	// Clamp to the replicas whose acks can count — the local-DC subset under a
 	// LOCAL_ level. The floor of 1 keeps a level with no countable replica
 	// unsatisfiable rather than trivially met. When self is a replica it is
@@ -164,6 +144,42 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 	// read-your-writes on later session reads.
 	setSessionClockHeader(w, version.Clocks)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// mintVersion returns the version a coordinated write of key is stored and
+// replicated at: incoming (or, when empty, the local entry's merged clock)
+// with this coordinator's own counter advanced past every value it minted.
+func (h *Handler) mintVersion(key string, incoming store.VectorClockVersion) store.VectorClockVersion {
+	// Bootstrap clock from the current local entry if the client didn't
+	// provide one, so a blind overwrite dominates the existing value rather
+	// than equaling it (an equal clock would be dropped as an idempotent
+	// write). When the client did provide one, still raise this
+	// coordinator's own counter to its local high-water mark first: a
+	// client retrying from a stale base through the same coordinator would
+	// otherwise mint the exact version of the earlier attempt for a
+	// different value — replicas holding the first write drop the second as
+	// idempotent while the rest apply it, a divergence anti-entropy can
+	// never repair. Raising only the self component keeps sibling
+	// semantics: writes racing through different coordinators still
+	// surface as siblings.
+	if len(incoming.Clocks) == 0 {
+		incoming.Clocks = h.bootstrapClock(key)
+	} else {
+		h.raiseSelfCounter(key, incoming.Clocks)
+	}
+
+	// Increment self's counter.
+	version := incoming.Increment(h.selfID)
+	// A coordinator that does not own the key has no local copy to prove
+	// which counters it already minted for it: it never kept one, or evicted
+	// it after a ring change. Its counter comes from a node-wide monotonic
+	// source instead, so a blind write can never reissue the clock of an
+	// earlier write that replicas would drop this one as a duplicate of
+	// (#200).
+	if !h.ownsKey(key) {
+		version.Clocks[h.selfID] = h.nextClockCounter(version.Clocks[h.selfID])
+	}
+	return version
 }
 
 // nextClockCounter returns a self clock component at or above floor and

@@ -187,10 +187,13 @@ func (h *Handler) collectKeyForPush(after *ring.Ring, key string, toPush map[pus
 	}
 }
 
-// PushKeysToSuccessors sends all locally-held keys to the alive nodes that
-// replicate them once this node is gone, in a single batched push per target.
-// Called during graceful shutdown after the HTTP drain, while this node is
-// still on its own ring, so data survives a planned node departure.
+// PushKeysToSuccessors sends every locally-held key this node replicates on
+// the current ring to the alive nodes that replicate it once this node is
+// gone, in a single batched push per target. Called during graceful shutdown
+// after the HTTP drain, while this node is still on its own ring, so data
+// survives a planned node departure. A key this node does not replicate is a
+// leftover copy that deletes never reach (#202); pushing it could bring the
+// key back after its tombstone is collected, so it stays behind.
 func (h *Handler) PushKeysToSuccessors() {
 	after := h.ring.Without(h.selfID)
 	toPush := make(map[pushTarget]map[string][]SyncSibling) // target → key → siblings
@@ -200,7 +203,9 @@ func (h *Handler) PushKeysToSuccessors() {
 		return
 	}
 	for key := range hashes {
-		h.collectKeyForPush(after, key, toPush)
+		if h.ownsKey(key) {
+			h.collectKeyForPush(after, key, toPush)
+		}
 	}
 
 	slog.Info("migration: pushing keys to successor nodes", "successors", len(toPush))
@@ -225,15 +230,7 @@ func (h *Handler) CleanupStaleKeys() {
 		return
 	}
 	for key := range hashes {
-		nodes := h.ring.GetReplicationNodes(key, h.replicationFactor)
-		owned := false
-		for _, n := range nodes {
-			if n.ID == h.selfID {
-				owned = true
-				break
-			}
-		}
-		if !owned {
+		if !h.ownsKey(key) {
 			if err := h.store.Evict(key); err != nil {
 				slog.Error("migration: evict failed", "key", key, "err", err)
 				continue
@@ -244,6 +241,12 @@ func (h *Handler) CleanupStaleKeys() {
 	if evicted > 0 {
 		slog.Info("migration: evicted stale keys after ring change", "evicted", evicted)
 	}
+}
+
+// ownsKey reports whether this node is in key's replica set on the current
+// ring.
+func (h *Handler) ownsKey(key string) bool {
+	return containsNode(h.ring.GetReplicationNodes(key, h.replicationFactor), h.selfID)
 }
 
 // The mig* requests below take the peer's DC so a WAN hop gets the cross-DC
