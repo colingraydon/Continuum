@@ -92,6 +92,7 @@ checker verifies that the history is per-key linearizable. See
 | `LinearizableCASAcrossReplicaDeathNExceedsRF` | 5 nodes, RF=3: SIGSTOP a replica, then SIGKILL a second and SIGSTOP a third, then resume and restart | The key's voters stay put when failure detection drops two of its replicas, so the one live voter fails closed instead of forming a majority with nodes that never voted on the key; history stays linearizable (issue #199) |
 | `RemoteDCOutage_LocalQuorumStaysAvailable` | blackhole a whole DC (3 processes) | `local_quorum` keeps serving from the surviving DC while a cluster-wide quorum 503s; writes accepted during the outage reach the remote DC after heal |
 | `RemoteDCOutage_DefaultConsistencyStaysAvailable` | blackhole a whole DC, with `WRITE_QUORUM`/`READ_QUORUM` unset | Writes and reads with no `?consistency=` keep serving (the multi-DC default is `local_quorum`) while an explicit `quorum` 503s |
+| `LongPartitionHealsWithoutRemesh` | inbound blackhole on every node until each holds the others dead, then heal with no `POST /nodes` | Every node sees every node alive again and every ring is full, through gossip alone. Regression test for #227: before probes of suspect and dead members, the cluster stayed split |
 | `SeedJoin` | a 4th node joins with only `SEED_NODES`; subtests for RF=3, RF=1, the seed blackholed for the first 5s, and `SEED_NODES` with spaces and empty entries | The joiner finds the cluster without re-registration, leaves bootstrapping within the 30s grace, and serves every key it replicates, also at `consistency=one`. Regression test for #183 (seed bootstrap used the joiner's gossip port) and #184 (non-primary ranges under-replicated after a join) |
 
 ## Findings the harness surfaced
@@ -208,6 +209,18 @@ kept here because they are system behaviors, not test artifacts:
     `LinearizableCASAcrossPrimaryFailover` asserts linearizability again.
     The scenario that surfaced both #7 and #10 is the regression test for
     both fixes.
+11. A partition that outlasted the suspect timeout never healed. Probes of
+    suspect and dead members fixed this. A node gossiped only to peers it
+    held alive or leaving. Once both sides of a partition held each other
+    dead, neither sent the other a datagram again, and the cluster stayed
+    split until a restart or a `POST /nodes`. The harness hid it, because
+    `waitFullRing` re-registers every missing member after a heal. An early
+    version of the flapping-member simulation hit it every time. Each round
+    now also probes one suspect or dead member
+    ([Gossip](gossip.md#probing-suspect-and-dead-members)).
+    `LongPartitionHealsWithoutRemesh` and the simulation's
+    `TestSimLongPartitionHealsWithoutRemesh` heal with no re-registration,
+    using `waitFullRingNoRemesh`.
 
 ## Extending the suite
 
@@ -219,6 +232,9 @@ New scenarios compose from the same pieces:
   A killed node restarts with its data. Call `outlastGCWindow` between
   `kill` and `restart` to make it come back wiped by the downtime gate, as
   if it had been down past the GC window.
+- `waitFullRing` re-registers missing members while it waits, which speeds
+  up rejoins. A scenario about whether gossip repairs membership on its own
+  uses `waitFullRingNoRemesh`, which only watches.
 - `newWorkload` generates load with history.
 - `newCASWorkload` + `verifyLinearizable` produce porcupine-checked CAS
   histories.

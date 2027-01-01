@@ -50,7 +50,7 @@ A `GET /keys/:key` call flows like this:
 
 Several background loops run on every node.
 
-The gossip loop runs every 1 second. Each node increments its heartbeat, picks up to 3 random alive or leaving peers (fanout=3), and pushes its full member list to each. Membership changes propagate across the cluster in O(log n) rounds.
+The gossip loop runs every 1 second. Each node increments its heartbeat, picks up to 3 random alive or leaving peers (fanout=3), and pushes its full member list to each. It also probes one suspect or dead member, so a partition that outlasts the suspect timeout still heals (see [Gossip](gossip.md#probing-suspect-and-dead-members)). Membership changes propagate across the cluster in O(log n) rounds.
 
 Anti-entropy sync runs every sync tick (`SYNC_INTERVAL_MS`, default 30 seconds). On each tick, the next primary vnode in a deterministic round-robin order is compared against each replica, so a full keyspace pass takes exactly vnodes x interval. Replicated ranges are re-derived each tick, and the trees are rebuilt when membership changed them. Replicas serve sync state from the same maintained trees rather than rescanning the store. Divergent buckets are reconciled bidirectionally.
 
