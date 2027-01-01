@@ -17,7 +17,9 @@ const tagSize = sha256.Size
 // ParseKeys parses GOSSIP_KEY: one or more comma-separated keys, each at
 // least MinKeyBytes long. The first key signs outgoing datagrams and every
 // key verifies incoming ones, so a key is rotated without downtime by adding
-// the new one second, then first, then dropping the old one. Empty means no
+// the new one second, then first, then dropping the old one. Whitespace
+// around each key is trimmed, so "k1, k2" holds "k2", and an empty key, as in
+// "k1,," or a value of only spaces, is an error. Empty means no
 // authentication.
 func ParseKeys(s string) ([][]byte, error) {
 	if s == "" {
@@ -25,6 +27,10 @@ func ParseKeys(s string) ([][]byte, error) {
 	}
 	var keys [][]byte
 	for i, k := range strings.Split(s, ",") {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return nil, fmt.Errorf("gossip key %d is empty", i+1)
+		}
 		if len(k) < MinKeyBytes {
 			return nil, fmt.Errorf("gossip key %d is %d bytes, want at least %d", i+1, len(k), MinKeyBytes)
 		}

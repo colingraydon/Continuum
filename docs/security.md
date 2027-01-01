@@ -88,7 +88,8 @@ change what a datagram says.
 - Every node must share the key. A node with a key drops unsigned datagrams,
   and a node without one can't decode signed ones.
 - To rotate the key, list both keys, comma-separated. A node signs with the
-  first and accepts any of them. Roll out `new,old`, then `new`.
+  first and accepts any of them. Roll out `new,old`, then `new`. Spaces
+  around each key are ignored, and an empty key stops the node at startup.
 - A datagram is signed, not encrypted. Member addresses and states can still
   be read by anyone on the network.
 - A captured datagram could be replayed, but it carries only old incarnation
