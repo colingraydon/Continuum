@@ -61,8 +61,9 @@ var (
 
 // hintLog is the append-only persistence backend for a HintStore, layered on
 // the shared segmented WAL (CRC framing, torn-tail recovery, group commit).
-// Its methods are called with the owning HintStore's mutex held except for
-// syncUpTo, which the caller invokes after releasing it.
+// Its methods are called with the owning HintStore's mutex held. The sync
+// that follows an append runs after the mutex is released, through the
+// pendingSync that syncer captured under it.
 type hintLog struct {
 	dir              string
 	w                logWriter
@@ -157,11 +158,29 @@ func (l *hintLog) appendRemovals(removed map[string][]uint64) uint64 {
 	return walSeq
 }
 
-func (l *hintLog) syncUpTo(seq uint64) error {
-	if seq == 0 { // append failed or nothing to sync
+// pendingSync is a group-commit sync to run after hs.mu is released. It
+// holds the writer the record was appended to, captured under hs.mu: a log
+// rewrite may replace l.w before the sync runs, and the new writer does not
+// hold the record. The old writer's Close fsynced it, so syncing the old
+// writer then succeeds at once.
+type pendingSync struct {
+	w   logWriter
+	seq uint64
+}
+
+// syncer captures the current writer for a sync of seq. Call with the owning
+// HintStore's mutex held.
+func (l *hintLog) syncer(seq uint64) pendingSync {
+	return pendingSync{w: l.w, seq: seq}
+}
+
+// wait runs the sync. A zero seq (append failed or nothing to sync) or a
+// memory-only store (no writer) is a no-op.
+func (p pendingSync) wait() error {
+	if p.w == nil || p.seq == 0 {
 		return nil
 	}
-	return l.w.SyncUpTo(seq)
+	return p.w.SyncUpTo(p.seq)
 }
 
 // rewrite replaces the log with one STORE record per live hint, dropping the

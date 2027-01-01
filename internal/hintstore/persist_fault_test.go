@@ -63,8 +63,8 @@ func TestPersistent_AppendErrorsAreBestEffort(t *testing.T) {
 
 func TestPersistent_SyncUpToZeroIsNoop(t *testing.T) {
 	l := &hintLog{w: &fakeLogWriter{syncErr: errors.New("should not be called")}}
-	if err := l.syncUpTo(0); err != nil {
-		t.Fatalf("syncUpTo(0) must be a no-op, got %v", err)
+	if err := l.syncer(0).wait(); err != nil {
+		t.Fatalf("sync of seq 0 must be a no-op, got %v", err)
 	}
 }
 
