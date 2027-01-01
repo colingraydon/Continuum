@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -116,6 +117,15 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 
 	// Primary write: increment self's counter and apply locally.
 	version := incoming.Increment(h.selfID)
+	// A coordinator that does not own the key has no local copy to prove
+	// which counters it already minted for it: it never kept one, or evicted
+	// it after a ring change. Its counter comes from a node-wide monotonic
+	// source instead, so a blind write can never reissue the clock of an
+	// earlier write that replicas would drop this one as a duplicate of
+	// (#200).
+	if !containsNode(h.ring.GetReplicationNodes(key, h.replicationFactor), h.selfID) {
+		version.Clocks[h.selfID] = h.nextClockCounter(version.Clocks[h.selfID])
+	}
 	if err := h.applyLocalWrite(key, wr, version); err != nil {
 		http.Error(w, wr.errMsg, http.StatusServiceUnavailable)
 		return
@@ -154,6 +164,22 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 	// read-your-writes on later session reads.
 	setSessionClockHeader(w, version.Clocks)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// nextClockCounter returns a self clock component at or above floor and
+// strictly above every value it returned before. Wall time in microseconds
+// seeds it, as wall time seeds nextBallot, so a restarted node (whose
+// counter starts at zero) still mints above everything it minted before the
+// restart. Microseconds rather than nanoseconds keep the value below 2^53, so
+// clients that parse clocks as JSON numbers in float64 read it exactly.
+func (h *Handler) nextClockCounter(floor uint64) uint64 {
+	for {
+		prev := h.clockCounter.Load()
+		next := max(uint64(time.Now().UnixMicro()), prev+1, floor)
+		if h.clockCounter.CompareAndSwap(prev, next) {
+			return next
+		}
+	}
 }
 
 // applyLocalWrite applies wr to the local store at version v.

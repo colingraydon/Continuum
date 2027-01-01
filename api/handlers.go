@@ -159,6 +159,9 @@ type Handler struct {
 	// ballotCounter is the high-water mark of paxos ballots minted or
 	// observed by this node's coordinator side.
 	ballotCounter atomic.Uint64
+	// clockCounter is the high-water mark of the self clock components this
+	// node minted for keys it does not own; see nextClockCounter.
+	clockCounter atomic.Uint64
 
 	// apiTokens gate the routes; see HandlerConfig.APITokens.
 	apiTokens apitoken.Tokens

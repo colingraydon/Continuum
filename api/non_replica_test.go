@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // switchablePeer is a replica served over HTTP that a test can take down:
@@ -81,6 +82,23 @@ func (c nonReplicaCluster) put(t *testing.T, value string) int {
 	return w.Code
 }
 
+// values returns the sibling values replica id holds for the key.
+func (c nonReplicaCluster) values(t *testing.T, id string) []string {
+	t.Helper()
+	entry, ok, err := c.peers[id].h.store.Get(c.key)
+	if err != nil {
+		t.Fatalf("get on %s: %v", id, err)
+	}
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(entry.Siblings))
+	for _, sib := range entry.Siblings {
+		out = append(out, sib.Value)
+	}
+	return out
+}
+
 // TestNonReplicaCoordinator_SelfDoesNotCountTowardW covers #201: a
 // coordinator outside the key's replica set holds no replica, so its own
 // write cannot be one of the W acks. With two of three replicas failing, one
@@ -114,5 +132,51 @@ func TestNonReplicaCoordinator_LocalQuorumNeedsALocalReplica(t *testing.T) {
 	h.PutKey(w, req)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("local_quorum with the only local replica down: got %d, want 503", w.Code)
+	}
+}
+
+// TestNonReplicaCoordinator_BlindWriteAfterEvictionWins covers #200: a blind
+// overwrite through a coordinator outside the replica set must dominate the
+// value it wrote before, even when it holds no local copy (never kept one, or
+// evicted it after a ring change). Re-minting the first write's clock would
+// make every replica drop the second value as a duplicate.
+func TestNonReplicaCoordinator_BlindWriteAfterEvictionWins(t *testing.T) {
+	c := newNonReplicaCluster(t, 3, 2)
+
+	if code := c.put(t, "v1"); code != http.StatusNoContent {
+		t.Fatalf("first put: %d", code)
+	}
+	if err := c.coord.store.Evict(c.key); err != nil {
+		t.Fatalf("evict: %v", err)
+	}
+	if code := c.put(t, "v2"); code != http.StatusNoContent {
+		t.Fatalf("second put: %d", code)
+	}
+
+	for id := range c.peers {
+		if got := c.values(t, id); len(got) != 1 || got[0] != "v2" {
+			t.Errorf("replica %s holds %v, want [v2]", id, got)
+		}
+	}
+}
+
+// TestNextClockCounter_MonotonicAboveFloorAndWallTime checks the counter a
+// non-owner coordinator mints from: each value is above the last, at or
+// above the floor, at or above wall time in microseconds, and exact in a
+// float64.
+func TestNextClockCounter_MonotonicAboveFloorAndWallTime(t *testing.T) {
+	h := newTestHandler(t)
+	start := uint64(time.Now().UnixMicro())
+	a := h.nextClockCounter(0)
+	b := h.nextClockCounter(0)
+	if a < start || b <= a {
+		t.Fatalf("counter not monotonic from wall time: start=%d a=%d b=%d", start, a, b)
+	}
+	floor := b + 1_000_000
+	if c := h.nextClockCounter(floor); c != floor {
+		t.Errorf("floor above the counter: got %d, want %d", c, floor)
+	}
+	if d := h.nextClockCounter(0); d <= floor || d >= 1<<53 {
+		t.Errorf("after a floor: got %d, want > %d and < 2^53", d, floor)
 	}
 }
