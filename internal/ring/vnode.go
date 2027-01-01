@@ -76,7 +76,21 @@ func (t *Tree) Remove(node *Node, replicas int) {
 	t.removeHashes(node.ID, vnodeHashes(node.ID, replicas))
 }
 
+// removeHashes deletes nodeID's vnodes at hashes. With no collision anywhere
+// in the tree, every point a member hashed to is its own, so each one is
+// deleted outright. The check runs once, before any removal: a node whose
+// own vnodes share a point lists that hash twice, and removing the first
+// copy can promote a shadowed claimant and empty the shadowed map. A check
+// per hash would then take the fast path for the second copy and delete the
+// promoted node's vnode (issue #218). Once a collision is known, every hash
+// goes through removeVNode, which checks the owner.
 func (t *Tree) removeHashes(nodeID string, hashes []uint32) {
+	if len(t.shadowed) == 0 {
+		for _, hash := range hashes {
+			t.Tree.Remove(int(hash))
+		}
+		return
+	}
 	for _, hash := range hashes {
 		t.removeVNode(hash, nodeID)
 	}
@@ -86,11 +100,6 @@ func (t *Tree) removeHashes(nodeID string, hashes []uint32) {
 // node's vnode at the same point stays, and if nodeID owned the point the
 // lowest shadowed claimant takes it over.
 func (t *Tree) removeVNode(hash uint32, nodeID string) {
-	if len(t.shadowed) == 0 {
-		// No collision anywhere: a member's vnode is always its own point.
-		t.Tree.Remove(int(hash))
-		return
-	}
 	waiting := t.shadowed[hash]
 	existing, found := t.Tree.Get(int(hash))
 	if !found || existing.(*VNode).Node.ID != nodeID {

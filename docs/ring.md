@@ -16,7 +16,7 @@ Each physical node is represented as multiple virtual nodes (vnodes) distributed
 
 More vnodes per node means a smoother key distribution and less imbalance when a node is added or removed. With 150 vnodes per node in a 3-node cluster, each node owns roughly 150 out of 450 ring positions. When a fourth node joins, it claims roughly 112 positions from its neighbors. That redistributes about 25% of the key space, compared to 33% if there were only 3 positions.
 
-Two vnodes can hash to the same point. When they do, the node with the lowest ID owns the point, and the other claimants wait in a shadow list. When the owner leaves, the lowest waiting claimant takes the point over. Removing a node removes only its own claims. So ownership depends only on membership, never on the order in which nodes joined, and every node computes the same ring.
+Two vnodes can hash to the same point. When they do, the node with the lowest ID owns the point, and the other claimants wait in a shadow list. When the owner leaves, the lowest waiting claimant takes the point over. Removing a node removes only its own claims. That holds even when two of one node's own vnodes share a point, so the node lists that hash twice: removing the first copy promotes the waiting claimant, and the second copy leaves the promoted vnode alone. So ownership depends only on membership, never on the order in which nodes joined, and every node computes the same ring.
 
 ### Key Lookup
 
