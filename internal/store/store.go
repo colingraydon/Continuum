@@ -203,15 +203,20 @@ func (s *Store) BlockCacheStats() sstable.CacheStats {
 
 // SetOnUpdate registers a callback invoked after every write that changes the
 // store. hash is the canonical hash of the key's new state, suitable for
-// updating a Merkle tree. Safe to call before any writes.
+// updating a Merkle tree. It runs with the store lock held, so it is ordered
+// with every other write and removal callback, and it must not call back
+// into the store. Safe to call before any writes.
 func (s *Store) SetOnUpdate(fn func(key string, hash uint32)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onUpdate = fn
 }
 
-// SetOnEvict registers a callback invoked when a key is evicted via Evict.
-// The anti-entropy manager uses this to remove the key from its Merkle trees.
+// SetOnEvict registers a callback invoked when a key is evicted via Evict or
+// dropped by compaction. The anti-entropy manager uses this to remove the key
+// from its Merkle trees. Like onUpdate it runs with the store lock held, so a
+// write to the same key cannot land between the removal and its callback and
+// then be undone by it; it must not call back into the store.
 func (s *Store) SetOnEvict(fn func(key string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -505,11 +510,12 @@ func (s *Store) Evict(key string) error {
 		s.mu.Unlock()
 		return err
 	}
-	onEvict := s.onEvict
-	s.mu.Unlock()
-	if onEvict != nil {
-		onEvict(key)
+	// Under s.mu, like onUpdate: a Put of key waiting on the lock must
+	// reach the tree after this removal, not before it.
+	if s.onEvict != nil {
+		s.onEvict(key)
 	}
+	s.mu.Unlock()
 	s.flushIfNeeded()
 	return nil
 }
@@ -567,6 +573,14 @@ func (s *Store) walAppendSyncLocked(payload []byte) error {
 // tombstones to all replicas. maxAge must be longer than the maximum expected
 // propagation window (see antientropy.GCTTL).
 func (s *Store) GCTombstones(maxAge time.Duration) ([]string, error) {
+	return s.GCTombstonesFunc(maxAge, nil)
+}
+
+// GCTombstonesFunc is GCTombstones that also calls onPurged for each purged
+// key while the store lock is still held, so a write to the key that is
+// waiting on the lock reaches derived state (the Merkle trees) after the
+// removal. onPurged must not call back into the store; nil skips it.
+func (s *Store) GCTombstonesFunc(maxAge time.Duration, onPurged func(key string)) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -595,6 +609,9 @@ func (s *Store) GCTombstones(maxAge time.Duration) ([]string, error) {
 	}
 	for _, key := range purged {
 		s.mem.remove(key)
+		if onPurged != nil {
+			onPurged(key)
+		}
 	}
 	return purged, nil
 }

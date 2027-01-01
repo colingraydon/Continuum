@@ -116,23 +116,21 @@ func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
 // value in a newer table above the merge is intentionally skipped — the tree
 // already holds that live key's hash and must keep it. Mirrors the
 // GCTombstones → RemoveFromTrees reconciliation for in-memtable tombstones.
+// The callback fires under s.mu (read) so a write to the key, which needs the
+// write lock, reaches the tree after the removal and is not undone by it.
 func (s *Store) notifyCompacted(dropped []string) {
 	if len(dropped) == 0 {
 		return
 	}
 	s.mu.RLock()
-	onEvict := s.onEvict
-	var gone []string
-	if onEvict != nil {
-		for _, k := range dropped {
-			if _, found, err := s.lookupLocked(k); err == nil && !found {
-				gone = append(gone, k)
-			}
-		}
+	defer s.mu.RUnlock()
+	if s.onEvict == nil {
+		return
 	}
-	s.mu.RUnlock()
-	for _, k := range gone {
-		onEvict(k)
+	for _, k := range dropped {
+		if _, found, err := s.lookupLocked(k); err == nil && !found {
+			s.onEvict(k)
+		}
 	}
 }
 
