@@ -31,6 +31,9 @@ func TestDeleteWithAge(t *testing.T) {
 			s.SetTombstoneAge("k", old.Add(-time.Hour))
 		}, v1, old, false},
 		{"live value wins", func(s *Store) { _ = s.Put("k", "x", v2) }, v1, old, false},
+		{"concurrent value leaves no lone tombstone", func(s *Store) {
+			_ = s.Put("k", "x", newTestVC(map[string]uint64{"b": 1}))
+		}, v1, old, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
