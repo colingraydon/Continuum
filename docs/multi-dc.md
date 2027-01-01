@@ -144,8 +144,12 @@ rack neighbour. So healthy remote replicas timed out as a matter of course, and
 their writes were buffered as hints and retried later. That paid the WAN twice
 to deliver what waiting a little longer would have delivered once. The budget
 applies only between two DC-labeled nodes. An unlabeled cluster is unchanged.
-Join pulls and leave pushes to a peer in another DC use the same budget (see
-[Data migration](data-migration.md)).
+Every replica hop uses it: write fan-out, replica reads (including the
+session-read escalation to every replica), the cluster-wide scan fan-out, and
+join pulls and leave pushes (see [Data migration](data-migration.md)). Paxos
+phase requests for CAS and serial reads get twice the budget of their hop, as
+they always have: twice `REPLICA_TIMEOUT_MS` inside a DC, and twice
+`CROSS_DC_REPLICA_TIMEOUT_MS` to another DC.
 
 ### Anti-entropy pays the WAN less often
 

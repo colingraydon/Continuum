@@ -180,24 +180,25 @@ func (h *Handler) localCommit(m paxos.Mutation) error {
 
 // --- coordinator round machinery ----------------------------------------------
 
-// postPaxos runs one phase request against a peer over the casClient.
-func (h *Handler) postPaxos(address, path string, body, out any) error {
+// postPaxos runs one phase request against peer n over the CAS client for
+// its DC (see casClientForDC).
+func (h *Handler) postPaxos(n *ring.Node, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, h.nodeURL(address, path), bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, h.nodeURL(n.Address, path), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set(contentTypeHeader, contentTypeJSON)
-	resp, err := h.casClient.Do(req)
+	resp, err := h.casClientForDC(n.DC).Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("paxos %s on %s: status %d", path, address, resp.StatusCode)
+		return fmt.Errorf("paxos %s on %s: status %d", path, n.Address, resp.StatusCode)
 	}
 	if out == nil {
 		return nil
@@ -255,7 +256,7 @@ func (h *Handler) sendPrepare(n *ring.Node, key string, b paxos.Ballot) (*prepar
 		return &resp, err
 	}
 	var resp prepareResponse
-	err := h.postPaxos(n.Address, pathPaxosPrepare, prepareRequest{Key: key, Ballot: b}, &resp)
+	err := h.postPaxos(n, pathPaxosPrepare, prepareRequest{Key: key, Ballot: b}, &resp)
 	return &resp, err
 }
 
@@ -306,7 +307,7 @@ func (h *Handler) sendPropose(n *ring.Node, m paxos.Mutation) *paxos.Promise {
 	if n.ID == h.selfID {
 		p, err = h.acceptor.Accept(m)
 	} else {
-		err = h.postPaxos(n.Address, pathPaxosPropose, m, &p)
+		err = h.postPaxos(n, pathPaxosPropose, m, &p)
 	}
 	if err != nil {
 		slog.Warn("paxos: propose failed", "key", m.Key, "node", n.ID, "err", err)
@@ -329,7 +330,7 @@ func (h *Handler) commitPhase(m paxos.Mutation, replicas []*ring.Node, majority 
 			if n.ID == h.selfID {
 				err = h.localCommit(m)
 			} else {
-				err = h.postPaxos(n.Address, pathPaxosCommit, m, nil)
+				err = h.postPaxos(n, pathPaxosCommit, m, nil)
 			}
 			results <- replicaResult{n.ID, err}
 		}(n)

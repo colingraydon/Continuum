@@ -56,7 +56,7 @@ type readResult struct {
 // be met from the remaining nodes.
 func (h *Handler) readNode(node *ring.Node, key string) readResult {
 	if node.ID != h.selfID {
-		r, err := h.readFromReplica(node.Address, key)
+		r, err := h.readFromReplica(node, key)
 		return readResult{nodeID: node.ID, resp: r, err: err}
 	}
 	entry, ok, err := h.store.Get(key)
@@ -255,13 +255,14 @@ func (h *Handler) replicaKeyURL(address, key string) string {
 
 // readFromReplica fetches the local entry for key from a replica node. The
 // response includes the vector clock so the coordinator can merge versions.
-func (h *Handler) readFromReplica(address, key string) (NodeResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, h.replicaKeyURL(address, key), nil)
+// A replica in another DC gets the WAN budget (see clientForDC).
+func (h *Handler) readFromReplica(node *ring.Node, key string) (NodeResponse, error) {
+	req, err := http.NewRequest(http.MethodGet, h.replicaKeyURL(node.Address, key), nil)
 	if err != nil {
 		return NodeResponse{}, err
 	}
 	req.Header.Set(headerXProxiedFrom, h.selfID)
-	resp, err := h.replicaClient.Do(req)
+	resp, err := h.clientForDC(node.DC).Do(req)
 	if err != nil {
 		return NodeResponse{}, err
 	}
