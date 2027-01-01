@@ -71,6 +71,7 @@ effects.
 | `LinearizableCASHealthy` | none | Hard assertion: the history linearizes |
 | `LinearizableCASAcrossPrimaryFailover` | SIGKILL + restart past the GC window (downtime-gate wipe) | Hard assertion since bootstrapping rejoin (finding #10) |
 | `LinearizableCASAcrossPartition` | asymmetric partition + heal | Hard assertion since paxos-backed CAS |
+| `LinearizableCASAcrossReplicaDeathNExceedsRF` | 5 nodes at RF 3; two replicas dropped by failure detection | Hard assertion since stable CAS seats (issue #199) |
 
 Under the original primary-serialized CAS design, the churn scenarios failed
 the moment they existed. The checker made the documented concession concrete

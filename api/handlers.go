@@ -66,6 +66,13 @@ type HandlerConfig struct {
 	// delivery, migration, scan scatter). The simulation harness injects an
 	// in-memory network with seeded faults here; production leaves it nil.
 	Transport http.RoundTripper
+	// CASRing, when non-nil, is the seat ring paxos voters are resolved
+	// from: a ring that keeps every member ever seen, dead ones included,
+	// so a key's CAS replica set does not shift when failure detection
+	// drops a member from the placement ring. Keep it current with
+	// TrackCASSeat from the membership callback. Nil falls back to the
+	// placement ring, which is only safe when no member can die (tests).
+	CASRing *ring.Ring
 	// TLS, when non-nil, makes every node-to-node request HTTPS, verified with
 	// this configuration. It must match the cluster: either every node serves
 	// TLS or none does. Nil keeps plaintext HTTP. See internal/tlsconf.
@@ -115,7 +122,9 @@ type SyncTreeProvider interface {
 }
 
 type Handler struct {
-	ring       *ring.Ring
+	ring *ring.Ring
+	// casRing holds the CAS seats; see HandlerConfig.CASRing.
+	casRing    *ring.Ring
 	aggregator *stats.Aggregator
 	memberList *gossip.MemberList
 	store      *store.Store
@@ -184,6 +193,7 @@ func NewHandler(r *ring.Ring, ml *gossip.MemberList, s *store.Store, cfg Handler
 	transport := nodeTransport(cfg)
 	return &Handler{
 		ring:                 r,
+		casRing:              casRingOr(cfg.CASRing, r),
 		aggregator:           stats.NewAggregator(r, ml),
 		memberList:           ml,
 		store:                s,

@@ -22,7 +22,10 @@ type testNode struct {
 	wiring     func(r *ring.Ring) func(*gossip.Member, gossip.MemberStatus)
 	store      *store.Store
 	hints      *hintstore.HintStore
-	cfg        HandlerConfig
+	// casSeats gives the handler a CAS seat ring; every membership event
+	// also reaches it through TrackCASSeat, as in main.go.
+	casSeats bool
+	cfg      HandlerConfig
 }
 
 type testOpt func(*testNode)
@@ -55,6 +58,12 @@ func withStore(s *store.Store) testOpt { return func(n *testNode) { n.store = s 
 // withHints gives the handler a hint store.
 func withHints(hs *hintstore.HintStore) testOpt { return func(n *testNode) { n.hints = hs } }
 
+// withCASSeats gives the handler a CAS seat ring kept current by
+// TrackCASSeat, as main.go wires it.
+func withCASSeats() testOpt {
+	return func(n *testNode) { n.casSeats = true }
+}
+
 // withoutRingWiring builds the member list with no change callback, so
 // membership changes never reach the ring.
 func withoutRingWiring() testOpt { return func(n *testNode) { n.wiring = nil } }
@@ -80,6 +89,16 @@ func aliveOnlyWiring(r *ring.Ring) func(*gossip.Member, gossip.MemberStatus) {
 	return func(m *gossip.Member, status gossip.MemberStatus) {
 		if status == gossip.MemberAlive {
 			r.AddNode(m.ID, m.Address)
+		}
+	}
+}
+
+// withSeatTracking runs TrackCASSeat on seats before next (which may be nil).
+func withSeatTracking(seats *ring.Ring, next func(*gossip.Member, gossip.MemberStatus)) func(*gossip.Member, gossip.MemberStatus) {
+	return func(m *gossip.Member, status gossip.MemberStatus) {
+		TrackCASSeat(seats, m, status)
+		if next != nil {
+			next(m, status)
 		}
 	}
 }
@@ -110,6 +129,10 @@ func newTestHandler(t *testing.T, opts ...testOpt) *Handler {
 	var onChange func(*gossip.Member, gossip.MemberStatus)
 	if n.wiring != nil {
 		onChange = n.wiring(n.ring)
+	}
+	if n.casSeats {
+		n.cfg.CASRing = ring.NewRing(n.vnodes)
+		onChange = withSeatTracking(n.cfg.CASRing, onChange)
 	}
 	ml := gossip.NewMemberList(n.cfg.SelfID, n.gossipAddr, onChange)
 	return NewHandler(n.ring, ml, n.store, n.cfg, n.hints)

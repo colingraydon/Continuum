@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/hintstore"
 	"github.com/colingraydon/continuum/internal/paxos"
 	"github.com/colingraydon/continuum/internal/ring"
@@ -418,26 +419,55 @@ func committedSurvivors(promises []prepareResponse) []SiblingResponse {
 	return mergeResponses(responses)
 }
 
+// casRingOr returns seats, or placement when no seat ring was configured.
+func casRingOr(seats, placement *ring.Ring) *ring.Ring {
+	if seats != nil {
+		return seats
+	}
+	return placement
+}
+
+// TrackCASSeat records m in the CAS seat ring. Call it from the membership
+// callback for every status event. A member takes its seat the first time
+// it is seen, in any state, and keeps it for good: suspect, dead, leaving
+// and alive members all stay, and an alive event refreshes the seat's
+// address, zone, DC and weight. Only the bootstrap-complete signal is
+// skipped, because it carries no membership change. This mirrors the member
+// list, which never forgets a member either, so every node converges on the
+// same seats through gossip.
+func TrackCASSeat(seats *ring.Ring, m *gossip.Member, status gossip.MemberStatus) {
+	if status == gossip.MemberBootstrapped {
+		return
+	}
+	seats.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
+}
+
 // casReplicas resolves the replica set that may vote in a paxos round for
 // key, and the round's majority size. Quorums must come from a stable set,
-// so three rules apply. First, the walk ignores health verdicts: the
-// healthy walk resizes with suspicion and quorums over a shifting set lose
-// the intersection guarantee. Second, the majority denominator is the
-// replication factor capped by *total known membership including dead
-// members* — never by the locally resolvable replica set. A partitioned
-// node declares its unreachable peers dead and drops them from its ring; if
-// that shrank the denominator, the node would become a "majority of one"
-// and decide rounds disjointly from the real majority on the other side
-// (this forked histories in the asymmetric-partition fault scenario).
-// A dead replica still counts toward the quorum size; it just cannot vote.
-// Third, bootstrapping replicas are excluded from voting for the same
+// so four rules apply. First, the voters are the key's seats in the CAS
+// seat ring (see TrackCASSeat), not its replicas in the placement ring. The
+// placement ring drops dead members, and with more nodes than replicas the
+// walk then moves on to a node that never voted on the key: each side of a
+// partition finds its own full replica set and commits its own rounds, and
+// after a replica dies a prepare majority of {survivor that missed the
+// commit, new node} sees no trace of a committed value (issue #199). A dead
+// seat stays in the set; it just cannot vote. Second, the walk ignores
+// health verdicts: the healthy walk resizes with suspicion and quorums over
+// a shifting set lose the intersection guarantee. Third, the majority
+// denominator is the replication factor capped by *total known membership
+// including dead members* — never by the locally reachable set. A
+// partitioned node declares its unreachable peers dead; if that shrank the
+// denominator, the node would become a "majority of one" and decide rounds
+// disjointly from the real majority on the other side (this forked
+// histories in the asymmetric-partition fault scenario). Fourth,
+// bootstrapping replicas are excluded from voting for the same
 // denominator-unchanged reason: a node that discarded its data through the
 // downtime gate rejoins with promises intact but a store that can no longer
 // vouch for the keys it replicates, and a prepare majority leaning on its
 // absent state merges to stale history (finding #10). It votes again once
 // repair clears the flag.
 func (h *Handler) casReplicas(key string) ([]*ring.Node, int, bool) {
-	all := h.ring.GetReplicationNodes(key, h.replicationFactor)
+	all := h.casRing.GetReplicationNodes(key, h.replicationFactor)
 	replicas := make([]*ring.Node, 0, len(all))
 	for _, n := range all {
 		if m, ok := h.memberList.Get(n.ID); ok && m.Bootstrapping {
