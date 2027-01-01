@@ -4,7 +4,10 @@ package fault
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -285,7 +288,10 @@ func TestFault_HintLogSurvivesCoordinatorCrash(t *testing.T) {
 	const keys = 10
 	sk := seqKeys{"hint", "hinted"}
 	putSeq(t, c, coordinator, sk, keys)
-	time.Sleep(1500 * time.Millisecond) // async hint buffering + fsync of the hint log
+	c.waitHintsPending(coordinator, replica, keys, 15*time.Second)
+	// Hints are counted before their log record is fsynced; give the group
+	// commit a moment so the crash below cannot race it.
+	time.Sleep(300 * time.Millisecond)
 
 	t.Logf("crashing coordinator %s with buffered hints", coordinator.id)
 	c.kill(coordinator)
@@ -516,4 +522,41 @@ func TestFault_GossipPacketLossStability(t *testing.T) {
 	}
 	verifyDurability(t, c, w, 30*time.Second)
 	verifyConvergence(t, c, w.keyNames(), 45*time.Second)
+}
+
+// waitHintsPending polls coord's /metrics until it reports at least want
+// hints buffered for target. It replaces a fixed sleep that failed on a
+// loaded machine, where hint buffering took longer than the sleep.
+func (c *cluster) waitHintsPending(coord, target *node, want int, timeout time.Duration) {
+	c.t.Helper()
+	line := fmt.Sprintf(`continuum_hints_pending{node=%q} `, target.id)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if n, ok := c.scrapeGauge(coord, line); ok && n >= want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c.t.Fatalf("%s never buffered %d hints for %s", coord.id, want, target.id)
+}
+
+// scrapeGauge returns the integer value of the first /metrics line that
+// starts with prefix.
+func (c *cluster) scrapeGauge(n *node, prefix string) (int, bool) {
+	resp, err := c.client.Get(n.baseURL() + "/metrics")
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, false
+	}
+	for _, l := range strings.Split(string(body), "\n") {
+		if v, ok := strings.CutPrefix(l, prefix); ok {
+			f, err := strconv.ParseFloat(v, 64)
+			return int(f), err == nil
+		}
+	}
+	return 0, false
 }
