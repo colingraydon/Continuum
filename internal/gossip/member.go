@@ -15,6 +15,13 @@ const (
 	// transitions from Bootstrapping=true to Bootstrapping=false. It is never
 	// stored in Member.Status; callers use it to trigger local cleanup.
 	MemberBootstrapped
+	// MemberLeaving marks a node that announced a graceful shutdown (see
+	// MemberList.BeginLeave). It stays on the ring and still answers replica
+	// reads, but coordinators send writes to the next healthy node instead.
+	// Only the node itself sets it; it ends with the node's dead notice, or
+	// with a dead verdict when the node goes quiet. It is declared last so
+	// the wire value of every older status stays the same.
+	MemberLeaving
 )
 
 func (s MemberStatus) String() string {
@@ -27,6 +34,8 @@ func (s MemberStatus) String() string {
 		return "dead"
 	case MemberBootstrapped:
 		return "bootstrapped"
+	case MemberLeaving:
+		return "leaving"
 	default:
 		return "unknown"
 	}
@@ -75,9 +84,10 @@ type MemberList struct {
 	// advances its own incarnation, so the new epoch can be durably recorded
 	// before it is gossiped onward. See SetIncarnationSink.
 	persistIncarnation func(uint64)
-	// leaving is set by Leave once this node has announced its own departure.
-	// From then on refuteSelf stays quiet, so a peer echoing the dead entry
-	// back does not make the departing node reassert itself.
+	// leaving is set by BeginLeave or Leave once this node has announced its
+	// own departure. From then on refuteSelf stays quiet, so a peer echoing a
+	// stale alive entry, or the dead entry, back does not make the departing
+	// node reassert itself.
 	leaving bool
 	// obs receives status transitions and refutations; see SetObserver.
 	obs Observer
@@ -233,11 +243,38 @@ func fire(onChange func(*Member, MemberStatus), events []memberEvent) {
 // signals liveness, but it resets to zero on restart, so it cannot be the
 // primary key — otherwise a rejoined node's fresh state would lose to the stale
 // entry peers remember until it counted all the way back up.
+//
+// At the same (incarnation, heartbeat), status decides only when the leaving
+// state is involved: leaving beats alive and suspect, and dead beats leaving.
+// A node announces leaving with a heartbeat bump, so this tie-break does not
+// carry the announcement itself. It settles the case where two peers hold
+// the same version with different local verdicts: a node that is leaving
+// never goes back to alive at the same version, and a dead verdict on a
+// leaving node (it went quiet mid-leave) spreads instead of being undone.
+// Alive, suspect and dead keep their old rule: a local suspect or dead
+// verdict at the same version does not spread.
 func supersedes(incoming, existing *Member) bool {
 	if incoming.Incarnation != existing.Incarnation {
 		return incoming.Incarnation > existing.Incarnation
 	}
-	return incoming.Heartbeat > existing.Heartbeat
+	if incoming.Heartbeat != existing.Heartbeat {
+		return incoming.Heartbeat > existing.Heartbeat
+	}
+	return leaveRank(incoming.Status, existing.Status)
+}
+
+// leaveRank is the same-version tie-break of supersedes: whether incoming
+// should replace existing when exactly one of them, or the pair
+// leaving/dead, involves the leaving state.
+func leaveRank(incoming, existing MemberStatus) bool {
+	switch {
+	case incoming == MemberLeaving:
+		return existing == MemberAlive || existing == MemberSuspect
+	case existing == MemberLeaving:
+		return incoming == MemberDead
+	default:
+		return false
+	}
 }
 
 // refuteSelf reacts to gossip that carries this node's own state. After a
@@ -354,6 +391,24 @@ func (ml *MemberList) GetAll() []*Member {
 	return members
 }
 
+// GetReachable returns a snapshot copy of every alive or leaving member: the
+// members gossip should still talk to. A leaving node keeps gossiping until
+// its dead notice, and it must keep hearing from its peers, or its own
+// failure detector would bury them while it pushes its keys.
+func (ml *MemberList) GetReachable() []*Member {
+	ml.mu.RLock()
+	defer ml.mu.RUnlock()
+
+	members := make([]*Member, 0, len(ml.members))
+	for _, m := range ml.members {
+		if m.Status == MemberAlive || m.Status == MemberLeaving {
+			cp := *m
+			members = append(members, &cp)
+		}
+	}
+	return members
+}
+
 // GetAlive returns a snapshot copy of every alive member. See GetAll for why
 // copies.
 func (ml *MemberList) GetAlive() []*Member {
@@ -407,6 +462,48 @@ func (ml *MemberList) MarkDead(id string) {
 	fire(onChange, []memberEvent{{&cp, MemberDead}})
 }
 
+// BeginLeave marks this node leaving, the first step of a graceful shutdown.
+// Like Leave it bumps the heartbeat, so the entry supersedes the one peers
+// hold, and it stops refutation, so no echo of an older alive entry makes the
+// node take the announcement back. It reports whether the node was alive;
+// leaving a node that is already leaving or dead is a no-op.
+func (ml *MemberList) BeginLeave() bool {
+	ml.mu.Lock()
+	if ml.self.Status != MemberAlive {
+		ml.mu.Unlock()
+		return false
+	}
+	ml.leaving = true
+	ml.self.Status = MemberLeaving
+	ml.self.Heartbeat++
+	ml.self.UpdatedAt = time.Now()
+	cp := *ml.self
+	onChange := ml.onChange
+	ml.mu.Unlock()
+
+	fire(onChange, []memberEvent{{&cp, MemberLeaving}})
+	return true
+}
+
+// MarkLeavingDead marks a leaving member dead when it has gone quiet. A node
+// that announced its departure and then stops gossiping has finished or
+// crashed; either way it is not coming back under this incarnation, so it
+// skips the suspect step. A member that is not leaving is left alone.
+func (ml *MemberList) MarkLeavingDead(id string) {
+	ml.mu.Lock()
+	m, ok := ml.members[id]
+	if !ok || m.Status != MemberLeaving {
+		ml.mu.Unlock()
+		return
+	}
+	m.Status = MemberDead
+	cp := *m
+	onChange := ml.onChange
+	ml.mu.Unlock()
+
+	fire(onChange, []memberEvent{{&cp, MemberDead}})
+}
+
 // Leave marks this node dead as part of a graceful shutdown. It bumps the
 // heartbeat along with the status: each gossip round bumps the heartbeat
 // before sending, so peers already hold the current (incarnation, heartbeat),
@@ -449,6 +546,13 @@ func (ml *MemberList) AddWithGossip(id, address, gossipAddr string) {
 	}
 	incarnation := uint64(0)
 	if existing, ok := ml.members[id]; ok {
+		// A leaving member is on its way out, and only the node itself can
+		// take that back (by restarting on a new incarnation). Registering
+		// it again must not route writes back to it.
+		if existing.Status == MemberLeaving {
+			ml.mu.Unlock()
+			return
+		}
 		incarnation = existing.Incarnation
 		// Only outrank the entry when it currently contradicts "alive";
 		// re-registering an already-alive member must stay a no-op as far as
