@@ -283,10 +283,14 @@ func leaveRank(incoming, existing MemberStatus) bool {
 // dead claim about it. In either case the node advances its incarnation just
 // past the stale value and keeps asserting Alive, so its next gossip round
 // supersedes the stale entry within a round or two instead of waiting to
-// out-count a pre-crash heartbeat. If self was marked non-alive locally (a
-// MarkDead naming this node), refuting also sets it back to alive and returns
-// the Alive event for the caller to fire after unlocking. A node that has
-// called Leave does not refute. Must be called with ml.mu held.
+// out-count a pre-crash heartbeat. An alive entry at the node's own
+// incarnation but with a higher heartbeat is stale in the same way: only the
+// node advances its heartbeat, so that entry comes from an earlier run that
+// restarted without a persisted incarnation, and peers prefer it to the fresh
+// one (issue #212). If self was marked non-alive locally (a MarkDead naming
+// this node), refuting also sets it back to alive and returns the Alive event
+// for the caller to fire after unlocking. A node that has called BeginLeave
+// or Leave does not refute. Must be called with ml.mu held.
 func (ml *MemberList) refuteSelf(incoming *Member) []memberEvent {
 	if ml.leaving {
 		return nil
@@ -294,7 +298,8 @@ func (ml *MemberList) refuteSelf(incoming *Member) []memberEvent {
 	switch {
 	case incoming.Incarnation > ml.self.Incarnation:
 		ml.self.Incarnation = incoming.Incarnation + 1
-	case incoming.Incarnation == ml.self.Incarnation && incoming.Status != MemberAlive:
+	case incoming.Incarnation == ml.self.Incarnation &&
+		(incoming.Status != MemberAlive || incoming.Heartbeat > ml.self.Heartbeat):
 		ml.self.Incarnation++
 	default:
 		return nil

@@ -107,22 +107,76 @@ func TestRefuteSelfRefutesSuspectAtSameIncarnation(t *testing.T) {
 }
 
 // TestRefuteSelfNoopOnAliveEcho: peers routinely echo our own alive state back
-// at our current incarnation. That must not bump the incarnation, or it would
-// grow without bound every round.
+// at our current incarnation, at or below our own heartbeat, since only we
+// advance it. That must not bump the incarnation, or it would grow without
+// bound every round.
 func TestRefuteSelfNoopOnAliveEcho(t *testing.T) {
+	for _, hb := range []uint64{0, 98, 99} {
+		ml := newTestMemberList()
+		ml.self.Incarnation = 3
+		ml.self.Heartbeat = 99
+
+		ml.Merge([]*Member{
+			{ID: "self", Address: "10.0.0.1", Incarnation: 3, Heartbeat: hb, Status: MemberAlive},
+		})
+
+		if ml.self.Incarnation != 3 {
+			t.Errorf("echo at hb %d: expected no bump, got incarnation %d", hb, ml.self.Incarnation)
+		}
+		if ml.self.Heartbeat != 99 {
+			t.Errorf("echo at hb %d: expected heartbeat untouched by refutation, got %d", hb, ml.self.Heartbeat)
+		}
+	}
+}
+
+// TestRefuteSelfAliveEntryAheadOfSelf: an alive entry at our incarnation
+// with a heartbeat past our own can only come from an earlier run of this
+// node, restarted without a persisted incarnation. Peers prefer it to our
+// fresh, lower heartbeat, so we must refute it (issue #212).
+func TestRefuteSelfAliveEntryAheadOfSelf(t *testing.T) {
 	ml := newTestMemberList()
-	ml.self.Incarnation = 3
 	ml.self.Heartbeat = 2
 
 	ml.Merge([]*Member{
-		{ID: "self", Address: "10.0.0.1", Incarnation: 3, Heartbeat: 99, Status: MemberAlive},
+		{ID: "self", Address: "10.0.0.1", Incarnation: 0, Heartbeat: 100, Status: MemberAlive},
 	})
 
-	if ml.self.Incarnation != 3 {
-		t.Errorf("expected no bump on alive echo, got incarnation %d", ml.self.Incarnation)
+	if ml.self.Incarnation != 1 {
+		t.Errorf("expected refutation to incarnation 1, got %d", ml.self.Incarnation)
 	}
-	if ml.self.Heartbeat != 2 {
-		t.Errorf("expected heartbeat untouched by refutation, got %d", ml.self.Heartbeat)
+	if ml.self.Status != MemberAlive {
+		t.Errorf("expected self alive, got %s", ml.self.Status)
+	}
+}
+
+// TestMemoryOnlyRestartWithinStaleThreshold is the memory-only restart from
+// issue #212. Peer b holds node a at (inc 0, hb 100, alive). a restarts with
+// no DATA_DIR, so it is back at (inc 0, hb 0), and comes back before b
+// suspects it. a's fresh gossip loses to b's entry, so b would time a out and
+// keep it dead until a's heartbeat passed 100. Receiving b's view must make a
+// refute, and a's next gossip must then win at b, even after b buried it.
+func TestMemoryOnlyRestartWithinStaleThreshold(t *testing.T) {
+	b := NewMemberList("b", "10.0.0.2", nil)
+	b.Merge([]*Member{{ID: "a", Address: "10.0.0.1", Incarnation: 0, Heartbeat: 100, Status: MemberAlive}})
+
+	a := NewMemberList("a", "10.0.0.1", nil) // the restart
+	for range 3 {
+		a.IncrementHeartbeat()
+	}
+	b.Merge(a.GetAll())
+	if m := getMember(t, b, "a"); m.Heartbeat != 100 {
+		t.Fatalf("precondition: b took the restarted entry (hb %d) without a refutation", m.Heartbeat)
+	}
+
+	a.Merge(b.GetAll())
+	b.MarkSuspect("a")
+	b.MarkDead("a")
+	b.Merge(a.GetAll())
+
+	m := getMember(t, b, "a")
+	if m.Status != MemberAlive || m.Incarnation != 1 {
+		t.Errorf("b's view of restarted a = (%s, inc %d, hb %d), want (alive, inc 1)",
+			m.Status, m.Incarnation, m.Heartbeat)
 	}
 }
 
@@ -240,9 +294,10 @@ func TestMergeNoSinkWithoutAdvance(t *testing.T) {
 	ml.Merge([]*Member{
 		{ID: "node1", Address: "10.0.0.2", Incarnation: 3, Heartbeat: 1, Status: MemberAlive},
 	})
-	// An alive echo of self at the current incarnation is also a no-op.
+	// An alive echo of self at the current incarnation and heartbeat is
+	// also a no-op.
 	ml.Merge([]*Member{
-		{ID: "self", Address: "10.0.0.1", Incarnation: 0, Heartbeat: 9, Status: MemberAlive},
+		{ID: "self", Address: "10.0.0.1", Incarnation: 0, Heartbeat: 0, Status: MemberAlive},
 	})
 
 	if called != 0 {
