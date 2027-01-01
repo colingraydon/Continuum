@@ -652,3 +652,57 @@ func TestHandleMessageDropsInvalidStatus(t *testing.T) {
 		}
 	}
 }
+
+// checkStale decides from a snapshot. A merge that lands between the
+// snapshot and the mark refreshes the member, and the mark must then not
+// apply: the old code marked a node that had just heartbeated, removed it
+// from the ring and hinted its writes until the next round (issue #215).
+func TestMarkStaleSkipsMemberUpdatedSinceSnapshot(t *testing.T) {
+	for _, status := range []MemberStatus{MemberAlive, MemberSuspect, MemberLeaving} {
+		t.Run(status.String(), func(t *testing.T) {
+			var fired []MemberStatus
+			ml := NewMemberList("self", "10.0.0.1", func(_ *Member, s MemberStatus) {
+				fired = append(fired, s)
+			})
+			ml.Merge([]*Member{{ID: "n1", Address: "10.0.0.2", Heartbeat: 1, Status: status}})
+			backdate(ml, "n1", 10*time.Second)
+			seen := getMember(t, ml, "n1")
+
+			fresh := MemberAlive
+			if status == MemberLeaving {
+				fresh = MemberLeaving
+			}
+			ml.Merge([]*Member{{ID: "n1", Address: "10.0.0.2", Heartbeat: 2, Status: fresh}})
+			fired = nil
+
+			ml.markStale(seen)
+
+			if m := getMember(t, ml, "n1"); m.Status != fresh {
+				t.Errorf("status after a stale mark on an outdated snapshot = %s, want %s", m.Status, fresh)
+			}
+			if len(fired) != 0 {
+				t.Errorf("callbacks fired for a refreshed member: %v", fired)
+			}
+		})
+	}
+}
+
+// The guard must not stop the ladder itself: a member unchanged since the
+// snapshot still moves one step.
+func TestMarkStaleAppliesToUnchangedMember(t *testing.T) {
+	for _, tc := range []struct{ from, to MemberStatus }{
+		{MemberAlive, MemberSuspect},
+		{MemberSuspect, MemberDead},
+		{MemberLeaving, MemberDead},
+		{MemberDead, MemberDead},
+	} {
+		ml := newTestMemberList()
+		ml.Merge([]*Member{{ID: "n1", Address: "10.0.0.2", Heartbeat: 1, Status: tc.from}})
+
+		ml.markStale(getMember(t, ml, "n1"))
+
+		if m := getMember(t, ml, "n1"); m.Status != tc.to {
+			t.Errorf("markStale from %s = %s, want %s", tc.from, m.Status, tc.to)
+		}
+	}
+}

@@ -430,10 +430,45 @@ func (ml *MemberList) GetAlive() []*Member {
 	return members
 }
 
-func (ml *MemberList) MarkSuspect(id string) {
+// MarkSuspect marks an alive member suspect.
+func (ml *MemberList) MarkSuspect(id string) { ml.markSuspect(id, nil) }
+
+// MarkDead marks a member dead, whatever its status.
+func (ml *MemberList) MarkDead(id string) { ml.markDead(id, nil) }
+
+// markStale moves the member in seen, a snapshot the stale checker took, one
+// step down the failure ladder: alive to suspect, suspect to dead, leaving to
+// dead. The step applies only if the member is unchanged since the snapshot.
+// A merge that lands between the snapshot and the mark has just heard from
+// the member, and marking it anyway would take it off the ring and hint its
+// writes until the next round (issue #215).
+func (ml *MemberList) markStale(seen *Member) {
+	switch seen.Status {
+	case MemberAlive:
+		ml.markSuspect(seen.ID, seen)
+	case MemberSuspect:
+		ml.markDead(seen.ID, seen)
+	case MemberLeaving:
+		ml.markLeavingDead(seen.ID, seen)
+	}
+}
+
+// changedSince reports whether m moved on from the snapshot seen: a new
+// version, a new status, or a fresh local timestamp from a merge. A nil seen
+// is an unconditional mark and never counts as changed. Called with ml.mu
+// held.
+func changedSince(m, seen *Member) bool {
+	if seen == nil {
+		return false
+	}
+	return m.Status != seen.Status || m.Incarnation != seen.Incarnation ||
+		m.Heartbeat != seen.Heartbeat || !m.UpdatedAt.Equal(seen.UpdatedAt)
+}
+
+func (ml *MemberList) markSuspect(id string, seen *Member) {
 	ml.mu.Lock()
 	m, ok := ml.members[id]
-	if !ok || m.Status != MemberAlive {
+	if !ok || m.Status != MemberAlive || changedSince(m, seen) {
 		ml.mu.Unlock()
 		return
 	}
@@ -447,10 +482,10 @@ func (ml *MemberList) MarkSuspect(id string) {
 	fire(onChange, []memberEvent{{&cp, MemberSuspect}})
 }
 
-func (ml *MemberList) MarkDead(id string) {
+func (ml *MemberList) markDead(id string, seen *Member) {
 	ml.mu.Lock()
 	m, ok := ml.members[id]
-	if !ok || m.Status == MemberDead {
+	if !ok || m.Status == MemberDead || changedSince(m, seen) {
 		ml.mu.Unlock()
 		return
 	}
@@ -494,10 +529,12 @@ func (ml *MemberList) BeginLeave() bool {
 // that announced its departure and then stops gossiping has finished or
 // crashed; either way it is not coming back under this incarnation, so it
 // skips the suspect step. A member that is not leaving is left alone.
-func (ml *MemberList) MarkLeavingDead(id string) {
+func (ml *MemberList) MarkLeavingDead(id string) { ml.markLeavingDead(id, nil) }
+
+func (ml *MemberList) markLeavingDead(id string, seen *Member) {
 	ml.mu.Lock()
 	m, ok := ml.members[id]
-	if !ok || m.Status != MemberLeaving {
+	if !ok || m.Status != MemberLeaving || changedSince(m, seen) {
 		ml.mu.Unlock()
 		return
 	}

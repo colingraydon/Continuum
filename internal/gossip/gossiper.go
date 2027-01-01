@@ -211,6 +211,10 @@ func (g *Gossiper) staleLoop(ctx context.Context) {
 	}
 }
 
+// checkStale moves every member not heard from within the stale threshold
+// one step down the failure ladder. It decides from a snapshot, and
+// markStale re-checks each member under the lock, so a member a merge
+// refreshed in the meantime is left alone.
 func (g *Gossiper) checkStale() {
 	members := g.memberList.GetAll()
 	for _, m := range members {
@@ -220,14 +224,7 @@ func (g *Gossiper) checkStale() {
 		if m.Status == MemberDead || time.Since(m.UpdatedAt) <= g.stale {
 			continue
 		}
-		switch m.Status {
-		case MemberAlive:
-			g.memberList.MarkSuspect(m.ID)
-		case MemberSuspect:
-			g.memberList.MarkDead(m.ID)
-		case MemberLeaving:
-			g.memberList.MarkLeavingDead(m.ID)
-		}
+		g.memberList.markStale(m)
 	}
 }
 
