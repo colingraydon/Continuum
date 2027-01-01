@@ -268,7 +268,9 @@ func (w *Writer) FsyncCount() uint64 {
 	return w.fsyncCount
 }
 
-// Close fsyncs and closes the current segment.
+// Close fsyncs and closes the current segment. A successful fsync makes every
+// appended record durable, so it advances syncedSeq: a SyncUpTo for a record
+// appended before Close then returns nil instead of failing on the closed file.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -281,6 +283,10 @@ func (w *Writer) Close() error {
 	if syncErr != nil {
 		return syncErr
 	}
+	if upTo := w.nextSeq - 1; upTo > w.syncedSeq {
+		w.syncedSeq = upTo
+	}
+	w.syncErr = nil
 	return closeErr
 }
 

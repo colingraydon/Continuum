@@ -116,15 +116,14 @@ func (hs *HintStore) Store(nodeID string, h Hint) {
 	sh := storedHint{Hint: h, seq: hs.nextSeq}
 	hs.hints[nodeID] = append(hints, sh)
 
-	logRef := hs.log
-	var walSeq uint64
-	if logRef != nil {
+	var ps pendingSync
+	if logRef := hs.log; logRef != nil {
 		if evicted {
 			// The store record below gets a higher wal seq, so syncing up to it
 			// covers this remove too; no need to capture its seq.
 			logRef.appendRemove(nodeID, []uint64{evictedSeq})
 		}
-		walSeq = logRef.appendStore(nodeID, sh)
+		ps = logRef.syncer(logRef.appendStore(nodeID, sh))
 	}
 	var notify func()
 	if evicted {
@@ -138,10 +137,8 @@ func (hs *HintStore) Store(nodeID string, h Hint) {
 	// Group commit: batch this fsync with other concurrent writers. Hint
 	// durability is best-effort (anti-entropy backstops loss), so a failure is
 	// logged rather than surfaced.
-	if logRef != nil {
-		if err := logRef.syncUpTo(walSeq); err != nil {
-			slog.Error("hintstore: sync failed", "node", nodeID, "err", err)
-		}
+	if err := ps.wait(); err != nil {
+		slog.Error("hintstore: sync failed", "node", nodeID, "err", err)
 	}
 }
 
@@ -163,19 +160,16 @@ func (hs *HintStore) Drain(nodeID string) []Hint {
 		seqs[i] = sh.seq
 	}
 
-	logRef := hs.log
-	var walSeq uint64
-	if logRef != nil {
-		walSeq = logRef.appendRemove(nodeID, seqs)
+	var ps pendingSync
+	if logRef := hs.log; logRef != nil {
+		ps = logRef.syncer(logRef.appendRemove(nodeID, seqs))
 	}
 	hs.mu.Unlock()
 
 	// The removal must be durable before the hints are delivered, otherwise a
 	// crash mid-delivery could resurrect already-delivered hints on restart.
-	if logRef != nil {
-		if err := logRef.syncUpTo(walSeq); err != nil {
-			slog.Error("hintstore: sync failed while draining", "node", nodeID, "err", err)
-		}
+	if err := ps.wait(); err != nil {
+		slog.Error("hintstore: sync failed while draining", "node", nodeID, "err", err)
 	}
 	return out
 }
@@ -212,10 +206,9 @@ func (hs *HintStore) Pending() map[string]int {
 func (hs *HintStore) ExpireOld() {
 	hs.mu.Lock()
 	removed := hs.expireLocked(time.Now().Add(-hs.ttl))
-	logRef := hs.log
-	var walSeq uint64
-	if logRef != nil {
-		walSeq = logRef.appendRemovals(removed)
+	var ps pendingSync
+	if logRef := hs.log; logRef != nil {
+		ps = logRef.syncer(logRef.appendRemovals(removed))
 	}
 	notify := make([]func(), 0, len(removed))
 	for nodeID, seqs := range removed {
@@ -228,10 +221,8 @@ func (hs *HintStore) ExpireOld() {
 		fn()
 	}
 
-	if logRef != nil && len(removed) > 0 {
-		if err := logRef.syncUpTo(walSeq); err != nil {
-			slog.Error("hintstore: sync failed while expiring hints", "err", err)
-		}
+	if err := ps.wait(); err != nil {
+		slog.Error("hintstore: sync failed while expiring hints", "err", err)
 	}
 	hs.maybeCompact()
 }
