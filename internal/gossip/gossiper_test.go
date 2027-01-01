@@ -613,3 +613,42 @@ func TestNotifyDeadSupersedesPeerView(t *testing.T) {
 			self.Status, self.Incarnation, before.Incarnation)
 	}
 }
+
+// A member's Status comes off the wire as a bare integer. Only alive,
+// suspect, dead and leaving are gossiped; bootstrapped is a callback-only
+// signal and anything past leaving is not a status at all. A first sighting
+// carrying one of those used to fire onChange with it (bootstrapped ran
+// stale-key cleanup) and left an entry the stale checker never ages out.
+// Such members must be dropped while the rest of the datagram still merges.
+func TestHandleMessageDropsInvalidStatus(t *testing.T) {
+	var fired []MemberStatus
+	ml := NewMemberList("self", "127.0.0.1:8080", func(_ *Member, s MemberStatus) {
+		fired = append(fired, s)
+	})
+	g := &Gossiper{memberList: ml}
+	msg := &GossipMessage{Type: MessagePushPull, From: "n1", Members: []*Member{
+		{ID: "boot", Address: "10.0.0.2:8080", Status: MemberBootstrapped},
+		{ID: "huge", Address: "10.0.0.3:8080", Status: MemberLeaving + 1},
+		{ID: "neg", Address: "10.0.0.4:8080", Status: -1},
+		{ID: "n1", Address: "10.0.0.1:8080", Status: MemberAlive},
+		{ID: "lv", Address: "10.0.0.5:8080", Status: MemberLeaving},
+	}}
+
+	g.handleMessage(msg)
+
+	for _, id := range []string{"boot", "huge", "neg"} {
+		if _, ok := ml.Get(id); ok {
+			t.Errorf("member %q with an invalid status was merged", id)
+		}
+	}
+	for _, id := range []string{"n1", "lv"} {
+		if _, ok := ml.Get(id); !ok {
+			t.Errorf("valid member %q in the same datagram was not merged", id)
+		}
+	}
+	for _, s := range fired {
+		if s == MemberBootstrapped {
+			t.Error("a wire entry fired the callback-only bootstrapped signal")
+		}
+	}
+}

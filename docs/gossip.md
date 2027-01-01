@@ -16,6 +16,8 @@ Gossip messages are sent over UDP. Each message is a JSON-encoded member list. T
 
 With `GOSSIP_KEY` set, each datagram is prefixed with a 32-byte HMAC-SHA256 tag, and the 8 KiB budget includes the tag. A datagram whose tag fails is dropped before decoding. See [Security](security.md#gossip-authentication).
 
+The receiver also drops single entries it cannot use, and merges the rest of the datagram. It drops a `null` entry, an entry with no `ID`, and an entry whose `Status` is not `alive`, `suspect`, `dead` or `leaving`. `MemberBootstrapped` is a local callback signal and never goes on the wire, so an entry that claims it is dropped too.
+
 UDP is fire-and-forget, so a gossip message that is lost in transit is not retried. The protocol tolerates this because membership updates propagate redundantly. The same information arrives from multiple peers within a few seconds.
 
 ### MemberList
