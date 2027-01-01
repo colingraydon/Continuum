@@ -60,7 +60,7 @@ func (s *Store) SetCompactionPolicy(minThreshold, maxThreshold int, sizeRatio fl
 func (s *Store) Compact(tombstoneMaxAge time.Duration) (bool, error) {
 	start := time.Now()
 	s.mu.Lock()
-	if s.flushDir == "" || s.compacting || s.flushing {
+	if s.flushDir == "" || s.compacting || s.flushing || s.closing {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -139,6 +139,7 @@ func (s *Store) notifyCompacted(dropped []string) {
 func (s *Store) clearCompacting() {
 	s.mu.Lock()
 	s.compacting = false
+	s.idle.Broadcast()
 	s.mu.Unlock()
 }
 
@@ -404,6 +405,11 @@ func droppableAtBottom(val []byte, gcCutoff time.Time) (drop, tombstone bool, er
 // a closed reader.
 func (s *Store) commitCompaction(dir string, sources []liveTable, merged liveTable, created bool) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		discardMerged(dir, merged, created)
+		return errStoreClosed
+	}
 	newTables, retired, ok := spliceTables(s.tables, sources, merged, created)
 	if !ok {
 		s.mu.Unlock()

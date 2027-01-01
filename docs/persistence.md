@@ -129,7 +129,10 @@ Shutdown also forces one:
 4. `TruncateThrough(seq)` deletes WAL segments the table now covers.
 
 A failed flush leaves the frozen memtable in place, and the next write retries.
-Only one flush runs at a time. The triggering writer pays the flush latency
+Only one flush runs at a time. A write that crosses the threshold while
+another flush runs skips its own flush. A forced flush (`Flush()`, used by
+shutdown and backup) waits for the running flush to finish and then flushes
+what is left. The triggering writer pays the flush latency
 inline. This is a deliberate simplification over a background flush thread,
 and the group-commit PR is the natural place to move it off the write path.
 
@@ -137,8 +140,8 @@ and the group-commit PR is the natural place to move it off the write path.
 
 After the HTTP drain, the key push and the hint flush, `finalize()` runs (the full order is in [Operations](operations.md#shutdown)):
 
-1. `Flush()` the memtable to a final SSTable (truncates covered WAL segments).
-2. Close table readers and the WAL.
+1. `Flush()` the memtable to a final SSTable (truncates covered WAL segments). If a flush started by a write is still running, `Flush()` waits for it first.
+2. Close table readers and the WAL. `CloseTables()` stops new flushes and compactions, waits for running ones to commit their manifest, and waits for in-flight table reads before it closes the readers. After it returns, no flush or compaction writes a manifest. Before this rule, a flush still running at shutdown could write a manifest that named only its own table, and the next startup deleted every other SSTable as an orphan (#207).
 3. Write meta with `last_clean_shutdown = now` (and `last_alive = now`), fsync.
 
 While the node runs, an alive heartbeat rewrites meta with `last_alive = now` once a minute, keeping `last_clean_shutdown` as it was. Every meta write fsyncs the temp file before renaming it into place, so a crash cannot leave an empty `meta.json`, which would fail recovery.

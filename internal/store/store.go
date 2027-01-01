@@ -136,15 +136,28 @@ type Store struct {
 	// can never be read. It is distinct from s.mu so table IO does not block
 	// writers.
 	tablesRW sync.RWMutex
+	// idle is signalled (with L = &mu) whenever a flush or compaction ends,
+	// so Flush can wait out a background flush and CloseTables can wait for
+	// both before releasing the table readers.
+	idle *sync.Cond
+	// closing is set when CloseTables starts: no new flush or compaction
+	// begins after it. closed is set once the table set is released: no flush
+	// or compaction may commit a manifest after it, because a manifest built
+	// from the released set would name only the new table and the next
+	// startup would delete every other SSTable as an orphan.
+	closing bool
+	closed  bool
 }
 
 func New() *Store {
-	return &Store{
+	s := &Store{
 		mem:         newMemtable(),
 		nextFileNum: 1,
 		compaction:  defaultCompactionPolicy(),
 		observer:    nopObserver{},
 	}
+	s.idle = sync.NewCond(&s.mu)
+	return s
 }
 
 // SetWAL installs a write-ahead log. After SetWAL, every mutating operation
