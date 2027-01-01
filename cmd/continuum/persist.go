@@ -433,10 +433,17 @@ func (s *incarnationStore) load() uint64 {
 }
 
 // store atomically persists v (temp + fsync + rename + dir fsync) so a crash
-// mid-write cannot leave a torn value.
+// mid-write cannot leave a torn value. It is monotonic: a value at or below
+// the one already on disk is not written. The refutation sink runs outside
+// the member lock, so two advances can call store concurrently and the older
+// one can take mu last; writing it would let the next restart reuse an epoch
+// peers have already seen. mu makes the read-compare-write one step.
 func (s *incarnationStore) store(v uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if v <= s.load() {
+		return nil
+	}
 	tmp := s.path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
