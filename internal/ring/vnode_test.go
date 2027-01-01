@@ -251,3 +251,37 @@ func TestTreeCollisionManyClaimants(t *testing.T) {
 		t.Errorf("tree not empty: size %d, shadowed %v", tree.Tree.Size(), tree.shadowed)
 	}
 }
+
+// A node whose own vnodes land on one point (forced; a real self-collision
+// needs tens of thousands of vnodes) while a higher-ID node is shadowed
+// there. Removing the first node promotes the shadowed claimant on the first
+// copy of the hash; the second copy must not then delete the promoted vnode
+// (issue #218). The order of the collisions elsewhere must not matter either.
+func TestTreeSelfCollisionKeepsPromotedClaimant(t *testing.T) {
+	const hash = 7
+	for _, tc := range []struct {
+		name      string
+		otherSpot bool // a second, unrelated collision stays in shadowed
+	}{
+		{"only collision", false},
+		{"with another collision", true},
+	} {
+		tree := NewTree()
+		a, b := NewNode("a", "a"), NewNode("b", "b")
+		tree.insertHashes(a, []uint32{hash, 99, hash})
+		tree.insertHashes(b, []uint32{hash, 100})
+		if tc.otherSpot {
+			tree.insertHashes(NewNode("c", "c"), []uint32{100})
+		}
+
+		tree.removeHashes("a", []uint32{hash, 99, hash})
+
+		v, ok := tree.Tree.Get(int(hash))
+		if !ok || v.(*VNode).Node.ID != "b" {
+			t.Fatalf("%s: owner of %d after removing a = %v (found %v), want b", tc.name, hash, v, ok)
+		}
+		if _, ok := tree.Tree.Get(99); ok {
+			t.Errorf("%s: a's vnode at 99 survived its removal", tc.name)
+		}
+	}
+}
