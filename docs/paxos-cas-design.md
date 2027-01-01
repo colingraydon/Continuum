@@ -14,7 +14,8 @@
 | Coordinator round, replica HTTP endpoints, serial reads (`api/paxos.go`) | implemented, tested |
 | Fault/sim scenario flips to hard assertions | done (see the two implementation findings below) |
 
-The flipped scenarios themselves forced three safety refinements. None of
+The flipped scenarios themselves forced three safety refinements, and a
+later bug sweep found a fourth (stable voters, see the safety notes). None of
 the three problems was visible to final-state checks, and the history
 checker caught each of them within minutes of wiring:
 
@@ -174,14 +175,33 @@ acceptor answered, `granted` or `rejected`. A rising `contended` or
   with no lock. The ballot machinery is what serializes. A rival that
   prepares a higher ballot in that window makes our propose fail, and the
   retry re-reads state. So the check never needs the store mutex.
-- Remaining (narrower) window. Majorities are taken over each
-  coordinator's *view* of the replica set. If two views disagree so much
-  that disjoint "majorities" exist, they could still fork. An example is
-  `{A,B,C}` vs `{B,C,D}` picking `{A,B}` and `{C,D}`. This needs
-  simultaneous ring-view divergence *and* pathological quorum selection
-  inside one round, which is far narrower than disagreeing about a single
-  primary. State it honestly in the docs. The detector scenarios are the
-  empirical check.
+- Stable voters (issue #199). Majorities must be taken over one replica
+  set that every coordinator agrees on. An earlier version took the voters
+  from the placement ring, and that ring drops a member once gossip
+  declares it dead. With more nodes than replicas, the walk then moves on
+  to a node that never voted on the key. So the set shifted under failure
+  detection, and two majorities no longer had to intersect. This window
+  was not narrow. It opened after any clean partition or replica death:
+  - Partition. Five nodes, RF 3, key K on `{n2,n3,n1}`. After a
+    `{n2,n3} | {n1,n4,n5}` split, one side resolves `{n2,n3}` and the
+    other `{n1,n4,n5}`. Each side holds a majority of 2, so a
+    create-if-absent CAS commits on both sides.
+  - Replica death. X commits on `{A,C}` while B misses it. C dies and the
+    set becomes `{A,B,D}`. A prepare majority of `{B,D}` sees no trace of
+    X, and a new round overwrites it.
+
+  The voters now come from a separate *seat ring*. Every member takes its
+  seats the first time any node sees it, in any state (alive, suspect,
+  dead, leaving). It keeps them for good, just as the member list never
+  forgets a member. A dead seat still counts toward the majority and
+  cannot vote, so a minority side finds too few live voters and fails
+  closed. Bootstrapping seats are excluded from voting as before. The
+  placement ring is unchanged, and plain reads and writes still use its
+  sloppy-quorum walk. The cost is that a member that never comes back
+  keeps its seats. Its keys keep only one failure of CAS headroom until a
+  node with the same ID rejoins. The simulation harness checks both
+  scenarios above, and the fault harness runs a five-node replica-death
+  history as a hard linearizability assertion.
 - Mixed workloads. Non-CAS writes to a CAS key still merge as siblings,
   exactly as before. CAS keys should be CAS-only, and that contract is
   unchanged.

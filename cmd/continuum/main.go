@@ -69,12 +69,15 @@ func loadNodeTLS(files tlsconf.Files) (server, client *tls.Config, err error) {
 	return server, client, nil
 }
 
-// makeMemberChangeCallback returns the gossip onChange handler. hptr is an
-// atomic pointer so the callback can reference the Handler before it exists —
-// the pointer is populated after NewHandler returns.
-func makeMemberChangeCallback(r *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
+// makeMemberChangeCallback returns the gossip onChange handler. r is the
+// placement ring, which drops dead members; seats is the CAS seat ring, which
+// keeps them (see api.TrackCASSeat). hptr is an atomic pointer so the callback
+// can reference the Handler before it exists — the pointer is populated after
+// NewHandler returns.
+func makeMemberChangeCallback(r, seats *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
 	return func(m *gossip.Member, status gossip.MemberStatus) {
 		slog.Info("member status changed", "member", m.ID, "status", status)
+		api.TrackCASSeat(seats, m, status)
 		switch status {
 		case gossip.MemberAlive:
 			r.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
@@ -262,7 +265,8 @@ func main() {
 	}
 
 	var hptr atomic.Pointer[api.Handler]
-	n.members = newMemberList(cfg, r, &hptr, n.metrics)
+	n.seats = newRing(cfg)
+	n.members = newMemberList(cfg, r, n.seats, &hptr, n.metrics)
 	n.gossiper = gossip.NewGossiper(cfg.selfID, cfg.gossipPort, n.members, openGossipTransport(cfg, n.metrics))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -272,8 +276,9 @@ func main() {
 	discarded := n.persist != nil && n.persist.discardedData
 	bootstrapping := n.beginBootstrap(discarded)
 
-	// add self to ring
+	// add self to the placement ring and take this node's CAS seats
 	r.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, cfg.selfDC, cfg.selfZone, cfg.selfWeight)
+	n.seats.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, cfg.selfDC, cfg.selfZone, cfg.selfWeight)
 	httpPort := advertisedPort(cfg.selfAddress)
 
 	serverTLS, clientTLS, err := loadNodeTLS(cfg.tls)

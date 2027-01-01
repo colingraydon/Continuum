@@ -102,6 +102,25 @@ That second precondition exists because of how the earlier multi-DC scenarios
 went wrong. A scenario about overflow that never overflowed would pass while
 proving nothing.
 
+### CAS with more nodes than replicas
+
+The seeded schedules run three nodes at RF 3, so every ring walk returns the
+whole cluster. That shape cannot show paxos voters moving when failure
+detection drops a member. Two targeted scenarios in `cas_seats_test.go` run
+five nodes at RF 3 instead (issue #199):
+
+- `TestSimCASPartition_NoForkWhenNExceedsRF` splits the key's replicas 2|1
+  with a 2|3 partition and has both sides try a create-if-absent CAS. Only
+  the side holding two of the key's three seats may commit.
+- `TestSimCASReplicaDeath_NoLostUpdate` commits a CAS value on two replicas
+  while the third is cut off, crashes one of the two, and tries a second
+  create-if-absent from the node that takes its place in the ring. The
+  second create must fail, and the first value must still be there after
+  heal.
+
+Both failed every run before voters came from the seat ring (see
+[Client Consistency](client-consistency.md)).
+
 ## Trace conformance
 
 One scenario in this harness exists to serve the TLA+ specification rather than

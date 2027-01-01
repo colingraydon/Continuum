@@ -23,11 +23,15 @@ import (
 
 // node holds the components main starts, so shutdown can stop them in order.
 type node struct {
-	cfg            config
-	store          *store.Store
-	persist        *persistence
-	hints          *hintstore.HintStore
-	members        *gossip.MemberList
+	cfg     config
+	store   *store.Store
+	persist *persistence
+	hints   *hintstore.HintStore
+	members *gossip.MemberList
+	// seats is the CAS seat ring: every member ever seen, dead ones
+	// included, so paxos voters stay put when the placement ring drops a
+	// member. See api.TrackCASSeat.
+	seats          *ring.Ring
 	gossiper       *gossip.Gossiper
 	antiEntropy    *antientropy.Manager
 	handler        *api.Handler
@@ -98,8 +102,8 @@ func newRing(cfg config) *ring.Ring {
 
 // newMemberList builds the member list, restores the persisted incarnation,
 // and makes the ring skip members gossip does not consider alive.
-func newMemberList(cfg config, r *ring.Ring, hptr *atomic.Pointer[api.Handler], obs gossip.Observer) *gossip.MemberList {
-	ml := gossip.NewMemberList(cfg.selfID, cfg.selfAddress, makeMemberChangeCallback(r, hptr))
+func newMemberList(cfg config, r, seats *ring.Ring, hptr *atomic.Pointer[api.Handler], obs gossip.Observer) *gossip.MemberList {
+	ml := gossip.NewMemberList(cfg.selfID, cfg.selfAddress, makeMemberChangeCallback(r, seats, hptr))
 	ml.SetObserver(obs)
 	applySelfMetadata(ml, cfg)
 	if cfg.dataDir != "" {
@@ -235,6 +239,7 @@ func (n *node) startHandler(r *ring.Ring, clientTLS *tls.Config) {
 		APITokens:             cfg.apiTokens,
 		Observer:              n.metrics,
 		MetricsHandler:        n.metrics.Handler(),
+		CASRing:               n.seats,
 	}, n.hints)
 	// Ring and membership gauges are read at scrape time, so they stay
 	// current whether or not anyone calls GET /stats.

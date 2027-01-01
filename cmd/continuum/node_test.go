@@ -53,7 +53,9 @@ func newTestNode(t *testing.T, dataDir string, opts ...func(*config)) *node {
 	r.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, "", "", 1)
 	n.hints = openHintStore(dataDir, cfg.hintCapPerNode, cfg.hintTTL)
 	var hptr atomic.Pointer[api.Handler]
-	n.members = newMemberList(cfg, r, &hptr, n.metrics)
+	n.seats = newRing(cfg)
+	n.seats.AddZonedNodeDC(cfg.selfID, cfg.selfAddress, "", "", 1)
+	n.members = newMemberList(cfg, r, n.seats, &hptr, n.metrics)
 	n.gossiper = gossip.NewGossiper(cfg.selfID, cfg.gossipPort, n.members, openGossipTransport(cfg, n.metrics))
 	n.antiEntropy = startAntiEntropy(ctx, cfg, r, n.store, nil, n.merklePath, n.metrics)
 	n.startHandler(r, nil)

@@ -187,10 +187,12 @@ func (c *simCluster) wireStoreCallbacks(id string, s *store.Store, ae *antientro
 	})
 }
 
-// membershipCallback applies member changes to r and, once the handler is
-// stored in hptr, delivers hints and cleans up stale keys, as main.go does.
-func membershipCallback(r *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
+// membershipCallback applies member changes to the placement ring r and the
+// CAS seat ring seats and, once the handler is stored in hptr, delivers hints
+// and cleans up stale keys, as main.go does.
+func membershipCallback(r, seats *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
 	return func(m *gossip.Member, status gossip.MemberStatus) {
+		api.TrackCASSeat(seats, m, status)
 		switch status {
 		case gossip.MemberAlive:
 			r.AddZonedNodeDC(m.ID, m.Address, m.DC, m.Zone, m.Weight)
@@ -234,10 +236,11 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 	}
 	s := store.New()
 	r := ring.NewRing(vnodesPerNode)
+	seats := ring.NewRing(vnodesPerNode)
 	hs := hintstore.New(c.cfg.hintCap, hintTTL)
 
 	var hptr atomic.Pointer[api.Handler]
-	ml := gossip.NewMemberList(id, n.httpAddr, membershipCallback(r, &hptr))
+	ml := gossip.NewMemberList(id, n.httpAddr, membershipCallback(r, seats, &hptr))
 	ml.SetSelfGossipAddr(n.gossipAddr)
 	// Stamp the DC before gossip starts so peers learn it on the first
 	// exchange, exactly as applySelfMetadata does in main.go.
@@ -248,6 +251,7 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 	// first placements would be computed cluster-wide.
 	if len(c.cfg.dcReplication) > 0 {
 		r.SetDCReplication(c.cfg.dcReplication)
+		seats.SetDCReplication(c.cfg.dcReplication)
 	}
 	r.SetHealthFilter(func(nodeID string) bool {
 		m, ok := ml.Get(nodeID)
@@ -277,6 +281,7 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 		// one fewer variable.
 		CrossDCReplicaTimeout: replicaTimeout,
 		Transport:             linkFrom{net: c.net, from: id},
+		CASRing:               seats,
 	}, hs)
 	h.SetSyncTreeProvider(ae)
 	h.SetResyncTrigger(ae)
@@ -289,6 +294,7 @@ func (c *simCluster) startNode(id, dc string) *simNode {
 	go runHintSweep(ctx, h)
 
 	r.AddZonedNodeDC(id, n.httpAddr, dc, "", 1.0)
+	seats.AddZonedNodeDC(id, n.httpAddr, dc, "", 1.0)
 
 	n.store, n.hints, n.ring, n.ml, n.gossiper, n.ae, n.h = s, hs, r, ml, g, ae, h
 	n.mux = api.BuildMux(h)
