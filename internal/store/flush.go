@@ -39,10 +39,12 @@ func (s *Store) SetFlushPolicy(dir string, thresholdBytes int64) {
 }
 
 // Flush forces the current memtable out to an SSTable regardless of size.
-// No-op when the memtable is empty or no flush directory is configured.
-// Called on graceful shutdown in place of the legacy snapshot. Runs twice so
-// that a frozen memtable left by an earlier failed flush and the active
-// memtable both reach disk.
+// No-op when the memtable is empty, no flush directory is configured, or the
+// tables are closed. Called on graceful shutdown in place of the legacy
+// snapshot. If a background flush is running, Flush waits for it to finish
+// first, so on return every write made before the call is in a table named by
+// the manifest. Runs twice so that a frozen memtable left by an earlier failed
+// flush and the active memtable both reach disk.
 func (s *Store) Flush() error {
 	if err := s.flush(true); err != nil {
 		return err
@@ -92,11 +94,16 @@ func (s *Store) flush(force bool) error {
 
 // beginFlush decides under the lock whether a flush should proceed, freezing
 // the active memtable if needed and reserving a file number. ok is false when
-// there is nothing to flush or a flush is already running.
+// there is nothing to flush or the tables are closed. A forced flush waits
+// for a running flush to finish; a threshold flush skips instead, so the
+// write path never blocks on flush IO.
 func (s *Store) beginFlush(force bool) (frozen *memtable, dir string, fileNum uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.flushDir == "" || s.flushing {
+	for force && s.flushing && !s.closing {
+		s.idle.Wait()
+	}
+	if s.flushDir == "" || s.flushing || s.closing {
 		return nil, "", 0, false
 	}
 	if s.frozen == nil {
@@ -125,8 +132,17 @@ func (s *Store) finishFlush(reader *sstable.Reader, writeErr error, fileNum uint
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.flushing = false
+	s.idle.Broadcast()
 	if writeErr != nil {
 		return nil, writeErr
+	}
+	if s.closed {
+		// CloseTables has released the table set, so s.tables no longer
+		// lists the live tables. A manifest built from it would orphan
+		// every other SSTable. The frozen data is still in the WAL.
+		_ = reader.Close()
+		_ = os.Remove(filepath.Join(dir, tableName(fileNum)))
+		return nil, errStoreClosed
 	}
 	newTables := append([]liveTable{{r: reader, file: tableName(fileNum)}}, s.tables...)
 	newMaxSeq := s.maxTableSeq
@@ -348,12 +364,21 @@ func (s *Store) TableCount() int {
 }
 
 // CloseTables closes all attached table readers. Call on shutdown after the
-// final Flush; the store must not serve reads afterwards.
+// final Flush; the store must not serve reads afterwards. It first stops new
+// flushes and compactions and waits for running ones to commit, then waits
+// for in-flight table reads (tablesRW) before closing the readers.
 func (s *Store) CloseTables() error {
 	s.mu.Lock()
+	s.closing = true
+	for s.flushing || s.compacting {
+		s.idle.Wait()
+	}
 	tables := s.tables
 	s.tables = nil
+	s.closed = true
 	s.mu.Unlock()
+	s.tablesRW.Lock()
+	defer s.tablesRW.Unlock()
 	var firstErr error
 	for _, t := range tables {
 		if err := t.r.Close(); err != nil && firstErr == nil {
@@ -409,4 +434,7 @@ func fsyncDir(path string) error {
 	return f.Sync()
 }
 
-var errBadTableEntry = errors.New("store: bad table entry")
+var (
+	errBadTableEntry = errors.New("store: bad table entry")
+	errStoreClosed   = errors.New("store: tables closed")
+)

@@ -37,8 +37,9 @@ func (s *Store) Backup(destDir string) (BackupInfo, error) {
 	if srcDir == "" {
 		return BackupInfo{}, errors.New("store: backup requires flushing to be enabled")
 	}
-	// Flush outside any lock: it takes s.mu itself. After it returns, the
-	// memtable's contents are durably in an SSTable named by the manifest.
+	// Flush outside any lock: it takes s.mu itself and waits out any
+	// background flush. After it returns, every write made before the call
+	// is durably in an SSTable named by the manifest.
 	if err := s.Flush(); err != nil {
 		return BackupInfo{}, fmt.Errorf("store: flush before backup: %w", err)
 	}
@@ -81,6 +82,9 @@ func prepareBackupDir(destDir string) error {
 func (s *Store) linkLiveTables(destDir string) (manifest, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.closed {
+		return manifest{}, errStoreClosed
+	}
 	names := make([]string, len(s.tables))
 	for i, t := range s.tables {
 		names[i] = t.file

@@ -15,7 +15,9 @@ directory. It holds a `MANIFEST` plus one hard link per live SSTable:
 1. Flush. The store first flushes the active memtable to an SSTable, so writes
    that were still in memory are captured on disk. Backup therefore requires
    flushing to be enabled via `SetFlushPolicy`. A memory-only store has nothing
-   on disk to snapshot.
+   on disk to snapshot. If a flush started by a write is still running, Backup
+   waits for it first, so its writes are in the backup too. A store whose
+   tables are closed refuses to back up.
 2. Snapshot the live set. Under the store read lock, the store captures the
    current manifest's table list and hard-links each `.sst` file into
    `destDir`. Holding the read lock across the links serializes against
