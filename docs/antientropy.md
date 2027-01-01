@@ -47,7 +47,7 @@ Every 5 minutes, `GCTombstones` runs on the store. An entry is eligible for GC i
 - That sibling is a tombstone (`Deleted=true`)
 - The tombstone is older than `GCTTL` (24 hours by default; set by `TOMBSTONE_GC_TTL_MS`, the same on every node)
 
-Eligible entries are purged from the store and removed from the primary's Merkle trees via the `onEvict` callback.
+Eligible entries are purged from the store and removed from the Merkle trees. The removal runs while the store still holds its lock, so a write to the same key that arrives during GC updates the tree after the removal and is not undone by it.
 
 Each sync tick covers only one primary vnode, so the headroom is best counted in full passes over the keyspace, not in ticks. A full pass takes `primary vnodes × SYNC_INTERVAL_MS`: 75 minutes for a node that is primary for 150 vnodes at the 30-second default. The 24-hour TTL therefore allows about 19 full passes for a tombstone to reach every live replica before GC runs. A replica in another data center is synced only every 4th tick by default (`CROSS_DC_SYNC_EVERY`), so it gets about 4.
 
@@ -83,7 +83,7 @@ The choice: every node maintains an incremental Merkle tree for each vnode range
 
 Replicas originally computed bucket hashes on-the-fly, scanning the store for keys in the requested range on every sync request. That was cheap when the store was in-memory. But once the LSM engine made the dataset disk-resident, `KeyHashes` became a full read of every SSTable. So each sync request cost **O(total data)**, paid repeatedly under steady-state gossip. Maintaining trees turns each request back into an O(buckets) read of precomputed hashes.
 
-The trees are kept current by the same `onUpdate` / `onEvict` callbacks the primary already uses, so replica sub-writes (from `/replicate`) update the tree with no extra machinery. The tree's `BucketHash`/`RootHash` are byte-identical to the scan path's `ComputeBucketHash`/`ComputeRootHash`, so nodes still agree on hashes exactly. The change is pure cost reduction, with no protocol change.
+The trees are kept current by the same `onUpdate` / `onEvict` callbacks the primary already uses, so replica sub-writes (from `/replicate`) update the tree with no extra machinery. Both callbacks run under the store lock, so the tree sees writes and removals (eviction, tombstone GC, keys dropped by compaction) in the order the store applied them. A removal that ran after the lock was released could land after a newer write to the same key and leave the tree without a key the store holds (#209). The tree's `BucketHash`/`RootHash` are byte-identical to the scan path's `ComputeBucketHash`/`ComputeRootHash`, so nodes still agree on hashes exactly. The change is pure cost reduction, with no protocol change.
 
 The tradeoff: a node now trees every local key rather than only its primary-range keys. That is ~RF× more tree metadata (one `uint32` per key). This is the same order as the store's own key set and is the inherent cost of not scanning. Trees live in memory and are rebuilt from one store scan on membership change. Clean restarts skip even the startup scan by restoring a snapshot (see [Tree Snapshots on Clean Shutdown](#tree-snapshots-on-clean-shutdown) below).
 

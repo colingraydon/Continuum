@@ -417,13 +417,12 @@ func (m *Manager) runGC() {
 	m.mu.RLock()
 	ttl := m.gcTTL
 	m.mu.RUnlock()
-	purged, err := m.s.GCTombstones(ttl)
+	// Remove each key from the trees under the store lock, so a concurrent
+	// Put of the key cannot update the tree first and then lose it (#209).
+	purged, err := m.s.GCTombstonesFunc(ttl, m.RemoveFromTrees)
 	if err != nil {
 		slog.Error("antientropy: GC failed", "err", err)
 		return
-	}
-	for _, key := range purged {
-		m.RemoveFromTrees(key)
 	}
 	m.obs().TombstonesPurged(len(purged))
 	if len(purged) > 0 {
@@ -432,7 +431,9 @@ func (m *Manager) runGC() {
 }
 
 // RemoveFromTrees removes key from whichever primary vnode tree owns it.
-// Called by the store's onEvict callback when a key is evicted during cleanup.
+// Called by the store's onEvict callback when a key is evicted during cleanup
+// or dropped by compaction, and by tombstone GC. The store calls it with its
+// lock held, so it must not call back into the store.
 func (m *Manager) RemoveFromTrees(key string) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
