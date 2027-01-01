@@ -77,7 +77,7 @@ All three key endpoints accept an optional `?consistency=` query parameter. It o
 
 | Level | Quorum | Meaning |
 | ----- | ------ | ------- |
-| `one` | 1 | Fastest; the coordinator's own copy suffices |
+| `one` | 1 | Fastest; one replica's ack suffices (the coordinator's own, when it is a replica) |
 | `quorum` | RF/2 + 1 | Majority of the replication factor |
 | `all` | RF | Every current replica must respond |
 | `local_one` | 1 | Like `one`, counted only in the coordinator's DC |

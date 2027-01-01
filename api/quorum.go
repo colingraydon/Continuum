@@ -194,15 +194,31 @@ type replicaResult struct {
 	err    error
 }
 
+// containsNode reports whether id is one of nodes.
+func containsNode(nodes []*ring.Node, id string) bool {
+	for _, n := range nodes {
+		if n.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // quorumFanOut fans out a write operation to all non-self replica nodes,
 // collects results until quorum is met, and returns the ack count (including
-// self's pre-counted ack), in-flight count, failed node IDs, and the result
-// channel so the caller can drain remaining results for hint buffering.
+// self's pre-counted ack when self is one of nodes), in-flight count, failed
+// node IDs, and the result channel so the caller can drain remaining results
+// for hint buffering.
 func (h *Handler) quorumFanOut(nodes []*ring.Node, spec quorumSpec, op func(*ring.Node) replicaResult) (acks, remaining int, failed []string, ch <-chan replicaResult) {
 	counts := h.ackCounter(spec, nodes)
-	// Self's local write always counts: the coordinator is in its own DC, so
-	// it satisfies a LOCAL_ level as readily as a cluster-wide one.
-	acks = 1
+	// Self's local write counts only when self is one of the replicas: the
+	// coordinator is in its own DC, so it then satisfies a LOCAL_ level as
+	// readily as a cluster-wide one. A coordinator outside the replica set
+	// holds no replica, and counting it would let W replicas' worth of acks
+	// come from W-1 replicas, breaking the W+R>RF overlap (#201).
+	if containsNode(nodes, h.selfID) {
+		acks = 1
+	}
 	inner := make(chan replicaResult, len(nodes))
 	pending := 0
 	for _, n := range nodes {
@@ -212,8 +228,8 @@ func (h *Handler) quorumFanOut(nodes []*ring.Node, spec quorumSpec, op func(*rin
 		pending++
 		go func(n *ring.Node) { inner <- op(n) }(n)
 	}
-	// If quorum is already satisfied by self's ack (e.g. W=1), don't wait at
-	// all: the fan-out still happens, and the caller's hint-buffering goroutine
+	// If quorum is already satisfied by self's ack (e.g. W=1 on a replica),
+	// don't wait at all: the fan-out still happens, and the caller's hint-buffering goroutine
 	// drains the channel for failures.
 	// A remote-DC reply under a LOCAL_ level is collected but not counted, so
 	// the loop keeps waiting on local replicas rather than stopping early on

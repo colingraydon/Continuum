@@ -129,8 +129,11 @@ func (h *Handler) coordinateWrite(w http.ResponseWriter, req *http.Request, key 
 	// replicas still receive the write without waiting on anti-entropy.
 	nodes, skipped := h.ring.GetHealthyReplicationNodes(key, h.replicationFactor)
 	// Clamp to the replicas whose acks can count — the local-DC subset under a
-	// LOCAL_ level. Self is always one of them, so a local level stays
-	// satisfiable by the coordinator alone even when every local peer is down.
+	// LOCAL_ level. The floor of 1 keeps a level with no countable replica
+	// unsatisfiable rather than trivially met. When self is a replica it is
+	// countable, so a local level stays satisfiable by the coordinator alone
+	// even when every local peer is down; a coordinator outside the replica
+	// set counts for nothing and needs a real replica ack (#201).
 	writeQuorum.size = min(writeQuorum.size, max(h.countable(writeQuorum, nodes), 1))
 	acks, remaining, failed, resultCh := h.quorumFanOut(nodes, writeQuorum, func(n *ring.Node) replicaResult {
 		return replicaResult{n.ID, h.replicateWriteToSync(n.Address, n.DC, key, wr, version.Clocks)}

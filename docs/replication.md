@@ -16,9 +16,9 @@ When a strict replica is suspect or dead-but-still-seated, the walk skips it and
 
 ### Write Path
 
-1. The coordinator increments its own vector clock entry for this key and stores the value locally. Self counts as one ack.
+1. The coordinator increments its own vector clock entry for this key and stores the value locally. Self counts as one ack, but only when self is in the key's healthy replica set. A coordinator outside the replica set holds no replica, so counting it would let a write reach W acks with only W-1 replicas holding it, and an R read of the other replicas could miss it (#201).
 2. Goroutines fan the write to the healthy replica set simultaneously, with `X-Proxied-From` set to the coordinator's ID.
-3. The coordinator waits on a buffered channel for W acks. As soon as it receives W (including self), it returns 204.
+3. The coordinator waits on a buffered channel for W acks. As soon as it receives W (including self when self is a replica), it returns 204.
 4. A background goroutine drains the remaining in-flight goroutines. Any replica that fails gets a hint buffered in the hint store. So does every unhealthy strict replica that the walk skipped.
 5. If quorum cannot be reached, the coordinator returns 503.
 
