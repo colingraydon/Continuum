@@ -3,6 +3,8 @@ package store
 import (
 	"testing"
 	"time"
+
+	"github.com/colingraydon/continuum/internal/wal"
 )
 
 // TestDeleteWithAge covers which incoming ages replace the local tombstone's.
@@ -70,5 +72,48 @@ func TestTombstoneAgeFromTable(t *testing.T) {
 		if _, ok, err := s.TombstoneAge(key); err != nil || ok {
 			t.Errorf("%s: ok=%v err=%v, want no age", key, ok, err)
 		}
+	}
+}
+
+// TestDeleteWithAge_SurvivesFlush applies DeleteWithAge on a store that
+// flushes after every write. The incoming age must be part of the write
+// itself: set afterwards, it misses the tombstone once the memtable is
+// frozen, and the tombstone keeps a fresh GC window (#228).
+func TestDeleteWithAge_SurvivesFlush(t *testing.T) {
+	s, _, _ := newFlushStore(t, 1)
+	old := time.Now().Add(-23 * time.Hour)
+	if err := s.DeleteWithAge("k", newTestVC(map[string]uint64{"a": 1}), old); err != nil {
+		t.Fatalf("DeleteWithAge: %v", err)
+	}
+	got, ok, err := s.TombstoneAge("k")
+	if err != nil || !ok || !got.Equal(old) {
+		t.Fatalf("age = %v (ok=%v, err=%v), want %v", got, ok, err, old)
+	}
+}
+
+// TestDeleteWithAge_ReplayKeepsAge checks that the WAL record carries the
+// adopted age, so a restart does not restart the tombstone's GC window.
+func TestDeleteWithAge_ReplayKeepsAge(t *testing.T) {
+	dir := t.TempDir()
+	s := New()
+	w := openTestWAL(t, dir)
+	s.SetWAL(w)
+	old := time.Now().Add(-23 * time.Hour)
+	if err := s.DeleteWithAge("k", newTestVC(map[string]uint64{"a": 1}), old); err != nil {
+		t.Fatalf("DeleteWithAge: %v", err)
+	}
+	_ = w.Close()
+
+	s2 := New()
+	r, err := wal.NewReader(dir)
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := s2.Replay(r, 0); err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if got, ok, err := s2.TombstoneAge("k"); err != nil || !ok || !got.Equal(old) {
+		t.Fatalf("replayed age = %v (ok=%v, err=%v), want %v", got, ok, err, old)
 	}
 }

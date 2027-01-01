@@ -33,32 +33,47 @@ func (s *Store) TombstoneAge(key string) (age time.Time, ok bool, err error) {
 }
 
 // DeleteWithAge is Delete for a tombstone that already exists elsewhere and
-// carries the time it was first written (at). After the tombstone is applied,
-// a lone local tombstone at exactly version v takes the older of its own age
-// and at. A zero at, or one newer than the local age, changes nothing, so a
-// peer that omits the age gets plain Delete behavior.
+// carries the time it was first written (at). A lone local tombstone at
+// exactly version v takes the older of its own age and at. A zero at, or one
+// newer than the local age, changes nothing, so a peer that omits the age gets
+// plain Delete behavior.
 //
-// The WAL record keeps Delete's local time, so after a crash a replayed
-// tombstone restarts its window from the local apply time. That only delays
-// GC; it never purges early.
+// The age is part of the write: it goes into the memtable and the WAL record
+// together with the tombstone, so a concurrent reader or a flush never sees a
+// fresh age first (#228). When the tombstone was already here, only an
+// in-memory copy has its age lowered; a WAL replay of that key keeps the
+// original record's time, which only delays GC and never purges early.
 func (s *Store) DeleteWithAge(key string, v VectorClockVersion, at time.Time) error {
-	if err := s.Delete(key, v); err != nil {
-		return err
+	return s.deleteAt(key, v, at)
+}
+
+// adoptedTombstoneAge is the age for a freshly merged entry: at when merged is
+// a lone tombstone at exactly v and at is before now, otherwise now.
+func adoptedTombstoneAge(merged Entry, v VectorClockVersion, at, now time.Time) time.Time {
+	if at.IsZero() || !at.Before(now) {
+		return now
 	}
+	if !loneTombstone(merged) || !merged.Siblings[0].Version.Equal(v) {
+		return now
+	}
+	return at
+}
+
+// lowerTombstoneAgeLocked gives the memtable's lone tombstone at v the age at
+// when at is older. It covers a DeleteWithAge whose tombstone was already
+// here, so mergeSibling made no change. The caller holds s.mu.
+func (s *Store) lowerTombstoneAgeLocked(key string, v VectorClockVersion, at time.Time) {
 	if at.IsZero() {
-		return nil
+		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	cur, ok := s.mem.get(key)
 	if !ok || cur.evicted || cur.age.IsZero() || !at.Before(cur.age) {
-		return nil
+		return
 	}
 	if !loneTombstone(cur.entry) || !cur.entry.Siblings[0].Version.Equal(v) {
-		return nil
+		return
 	}
 	s.mem.setAge(key, at)
-	return nil
 }
 
 // loneTombstone reports whether e is a single tombstone sibling, the only

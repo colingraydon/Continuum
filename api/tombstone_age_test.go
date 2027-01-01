@@ -35,11 +35,17 @@ func assertTombAge(t *testing.T, h *Handler, key string, want time.Time) {
 // already purged it. The quorum read must copy the tombstone with its age, or
 // the purged node restarts its 24h window and the two can pass the tombstone
 // back and forth (#204).
+//
+// Both stores flush after every write, so the repaired tombstone leaves the
+// memtable inside the same call that writes it. An age applied after the
+// write instead of with it then never lands, whichever replica answers
+// first (#228).
 func TestReadRepair_KeepsTombstoneAge(t *testing.T) {
 	for _, holder := range []string{"coordinator", "replica"} {
 		t.Run(holder+" holds the tombstone", func(t *testing.T) {
-			h := newTestHandler(t, withQuorum(2, 1, 2))
-			srv, peer := startTestNode(t, withSelf("peer"), withQuorum(2, 1, 2), withoutRingWiring())
+			h := newTestHandler(t, withQuorum(2, 1, 2), withStore(newFlushEveryWriteStore(t)))
+			srv, peer := startTestNode(t, withSelf("peer"), withQuorum(2, 1, 2), withoutRingWiring(),
+				withStore(newFlushEveryWriteStore(t)))
 			h.memberList.Add("self", "localhost:1")
 			h.memberList.Add("peer", strings.TrimPrefix(srv.URL, "http://"))
 
@@ -61,6 +67,16 @@ func TestReadRepair_KeepsTombstoneAge(t *testing.T) {
 			assertTombAge(t, dst, "k", at)
 		})
 	}
+}
+
+// newFlushEveryWriteStore returns a store that freezes and flushes its
+// memtable after every write.
+func newFlushEveryWriteStore(t *testing.T) *store.Store {
+	t.Helper()
+	s := store.New()
+	s.SetFlushPolicy(t.TempDir(), 1)
+	t.Cleanup(func() { _ = s.CloseTables() })
+	return s
 }
 
 // waitForKey waits for the asynchronous read repair to reach h's store.
