@@ -186,15 +186,12 @@ redundant push is idempotent.
 `HintStore.Lost()` exposes the per-node drop counts behind this, so overflow is
 visible rather than silent.
 
-### Known limitation: the coordinator's self-ack
+### The coordinator's self-ack
 
-The coordinator counts its own local write toward the quorum even when it is
-not one of the key's replicas. This is long-standing behavior for the
-cluster-wide levels, and it is unchanged here. Under `local_one`, this means a
-coordinator in a DC with no replica for the key can satisfy the level from a
-copy that anti-entropy will later reclaim as stale. Use `local_quorum` where
-that matters. Tightening the self-ack is deliberately out of scope for this
-arc, since it would change existing single-DC write semantics.
+The coordinator counts its own write toward the quorum only when it is one of
+the key's replicas. A coordinator in a DC with no local replica for the key
+needs an ack from a real local replica to satisfy `local_one` or
+`local_quorum`, and the write fails with 503 when none answers (#201).
 
 ### Configuring it
 

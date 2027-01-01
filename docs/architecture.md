@@ -32,7 +32,7 @@ A `PUT /keys/:key` call flows like this:
 3. The handler increments its own vector clock entry and writes to the local `Store`. With `DATA_DIR` set, the write is appended to the WAL and fsynced before the in-memory state is modified. A fsync failure returns 503 without fan-out.
 4. `ring.GetHealthyReplicationNodes(key, factor)` returns the first N *healthy* nodes clockwise. When nodes advertise `SELF_ZONE`, these nodes are spread across failure-domain zones. This is a sloppy quorum: unhealthy home replicas are skipped in favor of substitutes, and each skipped intended owner gets a hint.
 5. Goroutines fan the write out to each non-self replica with `X-Proxied-From` set.
-6. The coordinator waits for W acks. Self counts as one. W is the process default or the request's `?consistency=` level. The coordinator returns 204 on quorum, or 503 if quorum cannot be reached.
+6. The coordinator waits for W acks. Self counts as one only when it is in the replica set from step 4. W is the process default or the request's `?consistency=` level. The coordinator returns 204 on quorum, or 503 if quorum cannot be reached.
 7. A background goroutine drains the in-flight goroutines that hadn't reported when quorum was met, and records hints for any failures.
 
 ## Read Path
