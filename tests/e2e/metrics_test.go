@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -61,6 +62,44 @@ func TestProcessMetricsReportPendingHints(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// TestProcessMetricsCountDeadMember kills one node of a two-node cluster and
+// waits for the survivor to declare it dead. The dead node leaves the ring,
+// and the counts used to come from the ring alone, so /health dead_nodes and
+// continuum_ring_dead_nodes stayed 0 (#213).
+func TestProcessMetricsCountDeadMember(t *testing.T) {
+	n1, n2 := startNode(t), startNode(t)
+	mesh(t, n1, n2)
+	n2.kill(t)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(scrape(t, n1), "continuum_ring_dead_nodes 1\n") {
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics never showed the killed node as dead:\n%s", scrape(t, n1))
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if got := healthDeadNodes(t, n1); got != 1 {
+		t.Errorf("/health dead_nodes = %d, want 1", got)
+	}
+}
+
+// healthDeadNodes returns the dead_nodes count from n's /health.
+func healthDeadNodes(t *testing.T, n *testNode) int {
+	t.Helper()
+	resp, err := n.httpc().Get(n.baseURL + "/health")
+	if err != nil {
+		t.Fatalf("GET /health on %s: %v", n.id, err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		DeadNodes int `json:"dead_nodes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /health: %v", err)
+	}
+	return body.DeadNodes
 }
 
 // scrape returns n's /metrics body.
