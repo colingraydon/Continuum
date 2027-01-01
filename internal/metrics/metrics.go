@@ -311,6 +311,7 @@ var (
 	descVariance = desc{"continuum_ring_distribution_variance", "Current variance of key distribution across nodes"}
 	descHealthy  = desc{"continuum_ring_healthy_nodes", "Current number of healthy nodes in the ring"}
 	descSuspect  = desc{"continuum_ring_suspect_nodes", "Current number of suspect nodes in the ring"}
+	descLeaving  = desc{"continuum_ring_leaving_nodes", "Current number of nodes in the ring that announced a graceful leave"}
 	descDead     = desc{"continuum_ring_dead_nodes", "Current number of dead nodes in the ring"}
 )
 
@@ -320,7 +321,7 @@ var (
 // polled reported stale health.
 func (m *Metrics) RegisterCluster(stats func() ring.RingStats) error {
 	return m.reg.register(snapshotCollector(
-		[]desc{descNodes, descVNodes, descVariance, descHealthy, descSuspect, descDead},
+		[]desc{descNodes, descVNodes, descVariance, descHealthy, descSuspect, descLeaving, descDead},
 		func() []scrapeValue {
 			s := stats()
 			return []scrapeValue{
@@ -329,6 +330,7 @@ func (m *Metrics) RegisterCluster(stats func() ring.RingStats) error {
 				{descVariance, kindGauge, s.Variance},
 				{descHealthy, kindGauge, float64(s.HealthyNodes)},
 				{descSuspect, kindGauge, float64(s.SuspectNodes)},
+				{descLeaving, kindGauge, float64(s.LeavingNodes)},
 				{descDead, kindGauge, float64(s.DeadNodes)},
 			}
 		}))

@@ -41,7 +41,7 @@ func newMux(h *Handler) http.Handler {
 	if h.metricsHandler != nil {
 		mux.Handle("GET /metrics", h.metricsHandler)
 	}
-	return metricsMiddleware(h.observer, apitoken.Require(h.apiTokens, h.requirePeer(mux)))
+	return metricsMiddleware(h.observer, apitoken.Require(h.apiTokens, h.requirePeer(h.leaveGuard(mux))))
 }
 
 // isPeerRequest reports whether req is node-to-node traffic: a replica

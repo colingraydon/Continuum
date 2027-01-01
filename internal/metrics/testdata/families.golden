@@ -151,6 +151,9 @@ continuum_ring_healthy_nodes
 # HELP continuum_ring_key_lookups_total Total number of key lookups performed
 # TYPE continuum_ring_key_lookups_total counter
 continuum_ring_key_lookups_total
+# HELP continuum_ring_leaving_nodes Current number of nodes in the ring that announced a graceful leave
+# TYPE continuum_ring_leaving_nodes gauge
+continuum_ring_leaving_nodes
 # HELP continuum_ring_node_count Current number of physical nodes in the ring
 # TYPE continuum_ring_node_count gauge
 continuum_ring_node_count

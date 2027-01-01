@@ -17,6 +17,7 @@ type RingStats struct {
 	TotalVNodes  int         `json:"total_vnodes"`
 	HealthyNodes int         `json:"healthy_nodes"`
 	SuspectNodes int         `json:"suspect_nodes"`
+	LeavingNodes int         `json:"leaving_nodes"`
 	DeadNodes    int         `json:"dead_nodes"`
 	Distribution []NodeStats `json:"distribution"`
 	MostLoaded   string      `json:"most_loaded"`

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/ring"
 )
 
@@ -74,20 +76,44 @@ func (h *Handler) RemoveNode(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// GetNodes lists the nodes on this node's ring with their gossip status.
+// With ?all=true it also lists the members gossip knows that are off the
+// ring, which is where a dead member goes: that is how a graceful leave
+// shows as leaving, then dead.
 func (h *Handler) GetNodes(w http.ResponseWriter, req *http.Request) {
 	nodes := h.ring.GetNodes()
 	resp := make([]NodeResponse, 0, len(nodes))
+	onRing := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
+		onRing[n.ID] = true
 		nr := NodeResponse{ID: n.ID, Address: n.Address, Status: "unknown", Self: n.ID == h.selfID}
 		if m, ok := h.memberList.Get(n.ID); ok {
 			nr.Status, nr.GossipAddress = m.Status.String(), m.GossipAddr
 		}
 		resp = append(resp, nr)
 	}
+	if req.URL.Query().Get("all") == "true" {
+		resp = append(resp, h.offRingMembers(onRing)...)
+	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		http.Error(w, errFailedWrite, http.StatusInternalServerError)
 	}
+}
+
+// offRingMembers lists the gossip members not in onRing, sorted by ID.
+func (h *Handler) offRingMembers(onRing map[string]bool) []NodeResponse {
+	var out []NodeResponse
+	for _, m := range h.memberList.GetAll() {
+		if !onRing[m.ID] {
+			out = append(out, NodeResponse{
+				ID: m.ID, Address: m.Address, GossipAddress: m.GossipAddr,
+				Status: m.Status.String(), Self: m.ID == h.selfID,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // seedLookupTimeout bounds one SeedGossipAddr request. The joiner retries
@@ -173,10 +199,11 @@ func (h *Handler) GetReplicationNodes(w http.ResponseWriter, req *http.Request) 
 func (h *Handler) Health(w http.ResponseWriter, req *http.Request) {
 	s := h.aggregator.GetStats()
 	resp := map[string]any{
-		"status":        "ok",
+		"status":        h.healthStatus(),
 		"total_nodes":   s.TotalNodes,
 		"healthy_nodes": s.HealthyNodes,
 		"suspect_nodes": s.SuspectNodes,
+		"leaving_nodes": s.LeavingNodes,
 		"dead_nodes":    s.DeadNodes,
 		"uptime":        time.Since(h.startTime).String(),
 		// persistent is false on a node started without DATA_DIR, whose data
@@ -188,6 +215,15 @@ func (h *Handler) Health(w http.ResponseWriter, req *http.Request) {
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		http.Error(w, errFailedWrite, http.StatusInternalServerError)
 	}
+}
+
+// healthStatus is GET /health's status: "ok", or "leaving" once this node
+// has announced a graceful leave (its member entry is leaving or dead).
+func (h *Handler) healthStatus() string {
+	if m, ok := h.memberList.Get(h.selfID); ok && m.Status != gossip.MemberAlive {
+		return "leaving"
+	}
+	return "ok"
 }
 
 func (h *Handler) Gossip(w http.ResponseWriter, req *http.Request) {
