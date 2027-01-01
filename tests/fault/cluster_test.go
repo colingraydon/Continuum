@@ -497,7 +497,12 @@ func (c *cluster) alive() []*node {
 }
 
 func (c *cluster) get(n *node, key string) (nodeResponse, int, error) {
-	resp, err := c.client.Get(n.baseURL() + "/keys/" + key)
+	return c.getURL(n.baseURL() + "/keys/" + key)
+}
+
+// getURL GETs a key URL and decodes a 200 body.
+func (c *cluster) getURL(u string) (nodeResponse, int, error) {
+	resp, err := c.client.Get(u)
 	if err != nil {
 		return nodeResponse{}, 0, err
 	}
