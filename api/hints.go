@@ -15,11 +15,14 @@ import (
 //     the channel and stores hints for any failures, then adds the pre-quorum
 //     failures too. The caller can return 204 immediately without waiting.
 func (h *Handler) bufferHints(template hintstore.Hint, preQuorumFailed []string, remaining int, ch <-chan replicaResult) {
+	// Stamp the write's time now, not after the slow replicas answer: for a
+	// delete it becomes the target's tombstone age on replay.
+	at := time.Now()
 	storeFn := func(nodeIDs []string) {
 		for _, id := range nodeIDs {
 			hint := template
 			hint.Clocks = cloneClocks(template.Clocks)
-			hint.At = time.Now()
+			hint.At = at
 			h.hintStore.Store(id, hint)
 		}
 	}
@@ -73,7 +76,9 @@ func (h *Handler) DeliverHints(nodeID, address string) {
 	for _, hint := range hints {
 		var err error
 		if hint.Deleted {
-			err = h.replicateDeleteToSync(address, dc, hint.Key, hint.Clocks)
+			// The hint's time is when the delete was buffered, so the target's
+			// tombstone ages from the delete, not from this replay.
+			err = h.replicateDeleteToSync(address, dc, hint.Key, hint.Clocks, tombNanos(hint.At))
 		} else {
 			err = h.replicateToSync(address, dc, hint.Key, hint.Value, hint.Clocks)
 		}

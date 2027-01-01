@@ -14,7 +14,7 @@ If the node has `API_TOKEN` set, every request except `GET /health` and `GET /me
 
 ## Internal Headers and Endpoints
 
-`X-Proxied-From` is set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly, without fan-out and without buffering hints. Coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes all use it.
+`X-Proxied-From` is set on all replica sub-requests. When a handler receives a request with this header, it treats itself as a replica, not a coordinator. It stores the value directly, without fan-out and without buffering hints. Coordinator fan-out, hinted handoff delivery, read repair, and anti-entropy sync pushes all use it. A replica read of a key whose only sibling is a tombstone also returns `tomb_at`, the tombstone's original write time in Unix nanoseconds. A replica `DELETE` body can carry the same `tomb_at` field when it copies an existing tombstone (read repair and hint replay do this), and the replica then keeps that age for tombstone GC. Without the field, the tombstone ages from the time the replica applies it. A coordinator `DELETE` ignores the field.
 
 Node-to-node clients do not follow redirects. A peer that answers with a redirect counts as a failed reply, so a write can never land on a different key than the one it was sent for.
 
@@ -285,7 +285,7 @@ Applies a batch of entries to the local store. The replica merges each entry thr
 
 ### Hinted Handoff
 
-Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the gossip `onChange` callback when a node transitions to alive. The other is a periodic sweep (`HINT_DELIVERY_INTERVAL_MS`) that delivers to any currently-alive target. In either case the coordinator drains its buffered hints for that node and replays them as replica sub-writes (`PUT`/`DELETE /keys/:key` with `X-Proxied-From` set). Hints that fail to deliver are re-buffered with their original TTL.
+Hint delivery has no HTTP endpoint. Two things trigger it internally. One is the gossip `onChange` callback when a node transitions to alive. The other is a periodic sweep (`HINT_DELIVERY_INTERVAL_MS`) that delivers to any currently-alive target. In either case the coordinator drains its buffered hints for that node and replays them as replica sub-writes (`PUT`/`DELETE /keys/:key` with `X-Proxied-From` set). A delete hint sends the time it was buffered as `tomb_at`. Hints that fail to deliver are re-buffered with their original TTL.
 
 ## Prometheus Metrics
 

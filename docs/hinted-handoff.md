@@ -34,6 +34,8 @@ Delivery is primarily event-driven. The moment a node transitions to alive (eith
 - Concurrent hints become siblings
 - Idempotent hints are no-ops
 
+A delete hint also sends the time the hint was buffered, right after the delete, as `tomb_at`. The target stores the tombstone with that age, so a late replay does not restart the tombstone's GC window. The hint log already stores this time for every hint, so hints written by an older version replay the same way.
+
 A hint that fails to deliver is re-buffered rather than dropped. Its original timestamp is preserved, so its TTL keeps counting from the original write. This makes the periodic sweep safe to run against a target that is still unreachable, because a failed attempt costs the delivery try but does not discard the hint. Anti-entropy remains the backstop for any hint that ages out before its target becomes reachable.
 
 ### Graceful Shutdown Flush

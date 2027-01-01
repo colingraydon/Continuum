@@ -18,8 +18,10 @@ A replica that returned no entry at all (key not found) when the merged result i
 
 Stale replicas are repaired asynchronously in a background goroutine, so the client's read latency is not affected. There are two paths:
 
-- Local node. The coordinator itself was stale. The coordinator writes the merged result directly to its own store via a normal `store.Put` call.
-- Remote replica. The coordinator sends the merged entry as a replica sub-write via `PUT /keys/:key` with `X-Proxied-From` set. This reuses the same HTTP path as coordinator fan-out and hinted handoff delivery.
+- Local node. The coordinator itself was stale. The coordinator writes the merged result directly to its own store via a normal `store.Put` call (or `store.DeleteWithAge` for a tombstone).
+- Remote replica. The coordinator sends the merged entry as a replica sub-write via `PUT /keys/:key` with `X-Proxied-From` set. This reuses the same HTTP path as coordinator fan-out and hinted handoff delivery. A tombstone goes out as `DELETE /keys/:key` instead.
+
+A repaired tombstone keeps its original write time. Each replica read of a lone tombstone returns `tomb_at`, the time that replica first wrote it. The merge keeps the oldest `tomb_at` among the copies, and the repair sends it to the stale replica, which stores the tombstone with that age. Without this, a replica that had already purged the tombstone would get it back with a fresh GC window, and two replicas could pass it back and forth.
 
 If the background repair write fails, it is logged and dropped. Anti-entropy covers any keys that could not be repaired immediately.
 
