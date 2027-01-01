@@ -184,3 +184,15 @@ func TestGetStats_CountsEachMemberOnce(t *testing.T) {
 		t.Errorf("healthy/dead = %d/%d, want 3/0", stats.HealthyNodes, stats.DeadNodes)
 	}
 }
+
+func TestGetStatsLeavingNodes(t *testing.T) {
+	a, r, ml := newWiredAggregator()
+	r.AddNode("node1", "10.0.0.1")
+	ml.Merge([]*gossip.Member{{ID: "node1", Address: "10.0.0.1", Status: gossip.MemberLeaving}})
+
+	stats := a.GetStats()
+
+	if stats.LeavingNodes != 1 || stats.HealthyNodes != 1 {
+		t.Errorf("leaving=%d healthy=%d, want 1 leaving and 1 healthy (self)", stats.LeavingNodes, stats.HealthyNodes)
+	}
+}

@@ -29,6 +29,8 @@ func (a *Aggregator) GetStats() ring.RingStats {
 			stats.HealthyNodes++
 		case gossip.MemberSuspect:
 			stats.SuspectNodes++
+		case gossip.MemberLeaving:
+			stats.LeavingNodes++
 		case gossip.MemberDead:
 			stats.DeadNodes++
 		}

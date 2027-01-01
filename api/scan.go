@@ -159,11 +159,14 @@ func (h *Handler) coordinatorScan(w http.ResponseWriter, params scanParams) {
 	}
 }
 
-// scanTargets returns every alive, non-bootstrapping member. Bootstrapping
-// nodes are excluded for the same reason as point reads: they do not yet hold
-// complete data, and the keys they will own are still readable elsewhere.
+// scanTargets returns every alive or leaving, non-bootstrapping member.
+// Bootstrapping nodes are excluded for the same reason as point reads: they
+// do not yet hold complete data, and the keys they will own are still
+// readable elsewhere. A leaving node is included for the same reason as
+// point reads too: until its push ends it may hold the only copy, and it
+// still answers local scans.
 func (h *Handler) scanTargets() []*gossip.Member {
-	alive := h.memberList.GetAlive()
+	alive := h.memberList.GetReachable()
 	out := make([]*gossip.Member, 0, len(alive))
 	for _, m := range alive {
 		if !m.Bootstrapping {

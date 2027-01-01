@@ -105,19 +105,20 @@ func TestRegisterCluster_ReadsStatsAtScrape(t *testing.T) {
 	if err := m.RegisterCluster(func() ring.RingStats { return st }); err != nil {
 		t.Fatal(err)
 	}
-	health := func(healthy, suspect, dead float64) map[string]float64 {
+	health := func(healthy, suspect, leaving, dead float64) map[string]float64 {
 		return map[string]float64{
 			"continuum_ring_healthy_nodes": healthy,
 			"continuum_ring_suspect_nodes": suspect,
+			"continuum_ring_leaving_nodes": leaving,
 			"continuum_ring_dead_nodes":    dead,
 		}
 	}
-	assertSamples(t, m, health(3, 0, 0))
+	assertSamples(t, m, health(3, 0, 0, 0))
 
 	// Act: membership changes with no /stats call in between.
-	st.HealthyNodes, st.SuspectNodes, st.DeadNodes = 1, 1, 1
+	st.HealthyNodes, st.SuspectNodes, st.LeavingNodes, st.DeadNodes = 1, 1, 1, 1
 
-	assertSamples(t, m, health(1, 1, 1))
+	assertSamples(t, m, health(1, 1, 1, 1))
 	assertSamples(t, m, map[string]float64{
 		"continuum_ring_node_count":            3,
 		"continuum_ring_vnode_count":           450,

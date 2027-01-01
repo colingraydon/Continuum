@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/colingraydon/continuum/internal/gossip"
 	"github.com/colingraydon/continuum/internal/ring"
 )
 
@@ -35,6 +36,18 @@ func (h *Handler) filterReadNodes(nodes []*ring.Node) []*ring.Node {
 	out := make([]*ring.Node, 0, len(nodes))
 	for _, n := range nodes {
 		if m, ok := h.memberList.Get(n.ID); !ok || !m.Bootstrapping {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// leavingOwners returns the skipped owners that are leaving and not
+// bootstrapping: the ones a read should still ask. See MemberLeaving.
+func (h *Handler) leavingOwners(skipped []*ring.Node) []*ring.Node {
+	var out []*ring.Node
+	for _, n := range skipped {
+		if m, ok := h.memberList.Get(n.ID); ok && m.Status == gossip.MemberLeaving && !m.Bootstrapping {
 			out = append(out, n)
 		}
 	}
@@ -190,14 +203,20 @@ func (h *Handler) GetNode(w http.ResponseWriter, req *http.Request) {
 	// return the canonical result - either a single value or a siblings list.
 	// Reads use the same healthy walk as writes so a fallback node that took a
 	// sloppy write is included in the read set.
-	nodes, _ := h.ring.GetHealthyReplicationNodes(key, h.replicationFactor)
+	nodes, skipped := h.ring.GetHealthyReplicationNodes(key, h.replicationFactor)
 	if len(nodes) == 0 {
 		http.Error(w, errNoNodes, http.StatusServiceUnavailable)
 		return
 	}
 	h.observer.KeyLookup()
 
-	readNodes := h.filterReadNodes(nodes)
+	// A leaving owner is skipped for writes but still holds every value it
+	// took before the leave, and it answers replica reads until its dead
+	// notice. Read it too, and wait for one more answer per leaving owner,
+	// so the read still overlaps both the owners' older writes and the
+	// substitutes' newer ones.
+	leaving := h.leavingOwners(skipped)
+	readNodes := append(h.filterReadNodes(nodes), leaving...)
 	if len(readNodes) == 0 {
 		http.Error(w, errNoNodes, http.StatusServiceUnavailable)
 		return
@@ -212,7 +231,7 @@ func (h *Handler) GetNode(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, errNoLocalReplicas, http.StatusServiceUnavailable)
 		return
 	}
-	readQuorum.size = min(readQuorum.size, available)
+	readQuorum.size = min(readQuorum.size+h.countable(readQuorum, leaving), available)
 
 	responses, ok := h.quorumReadFanOut(readNodes, key, readQuorum)
 	if !ok {
