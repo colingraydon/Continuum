@@ -73,7 +73,10 @@ func loadNodeTLS(files tlsconf.Files) (server, client *tls.Config, err error) {
 // placement ring, which drops dead members; seats is the CAS seat ring, which
 // keeps them (see api.TrackCASSeat). hptr is an atomic pointer so the callback
 // can reference the Handler before it exists — the pointer is populated after
-// NewHandler returns.
+// NewHandler returns. The member list calls it one event at a time with the
+// member's current state, not the state the event was raised with (see
+// gossip.MemberList.fire), so it applies what it is given: alive adds or
+// refreshes, dead removes, and a late event cannot undo a newer one.
 func makeMemberChangeCallback(r, seats *ring.Ring, hptr *atomic.Pointer[api.Handler]) func(*gossip.Member, gossip.MemberStatus) {
 	return func(m *gossip.Member, status gossip.MemberStatus) {
 		slog.Info("member status changed", "member", m.ID, "status", status)

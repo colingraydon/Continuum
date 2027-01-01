@@ -6,7 +6,7 @@
 
 The ring owns one responsibility: it maps keys to nodes with O(log n) lookups and minimal key movement when the cluster topology changes. It has no knowledge of HTTP, gossip, or storage.
 
-The gossip layer drives membership entirely, through a callback registered in `main.go`. No other package ever mutates the ring directly. When a node joins, dies, or recovers, gossip fires `AddZonedNode` or `RemoveNode` on the ring. The ring has no opinion on why.
+The gossip layer drives membership entirely, through a callback registered in `main.go`. No other package ever mutates the ring directly. When a node joins, dies, or recovers, gossip fires `AddZonedNode` or `RemoveNode` on the ring. The ring has no opinion on why. The callback gets one event at a time with the member's current state, so a late event cannot undo a newer one: the ring ends up matching the member list (see [Gossip](gossip.md#event-driven-ring-updates-over-polling)).
 
 ## How It Works
 
